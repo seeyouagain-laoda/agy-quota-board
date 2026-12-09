@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.log
+*.tmp
+*.bak*
+state.json
+prism_snapshot.json
+.DS_Store
+Thumbs.db

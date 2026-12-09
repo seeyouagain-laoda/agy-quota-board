@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>多账号额度监控</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --fallback-bg-primary: #ffffff;
+      --fallback-bg-secondary: #f5f7fa;
+      --fallback-bg-tertiary: #ebeef3;
+      --fallback-text-primary: #1f2328;
+      --fallback-text-secondary: #59636e;
+      --fallback-text-tertiary: #818b98;
+      --fallback-border: rgba(128, 138, 150, 0.25);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --fallback-bg-primary: #14161a;
+        --fallback-bg-secondary: #1c1f26;
+        --fallback-bg-tertiary: #262a33;
+        --fallback-text-primary: #e6edf3;
+        --fallback-text-secondary: #9da7b3;
+        --fallback-text-tertiary: #6e7681;
+        --fallback-border: rgba(255, 255, 255, 0.12);
+      }
+    }
+
+    :root {
+      --bg-primary: var(--color-background-primary, var(--fallback-bg-primary));
+      --bg-secondary: var(--color-background-secondary, var(--fallback-bg-secondary));
+      --bg-tertiary: var(--color-background-tertiary, var(--fallback-bg-tertiary));
+      --text-primary: var(--color-text-primary, var(--fallback-text-primary));
+      --text-secondary: var(--color-text-secondary, var(--fallback-text-secondary));
+      --text-tertiary: var(--color-text-tertiary, var(--fallback-text-tertiary));
+      --border-color: var(--color-border-primary, var(--fallback-border));
+      --accent: var(--color-text-info, #3b82f6);
+      --accent-bg: var(--color-background-info, rgba(59, 130, 246, 0.14));
+      --good: var(--color-text-success, #22c55e);
+      --good-bg: var(--color-background-success, rgba(34, 197, 94, 0.14));
+      --warn: var(--color-text-warning, #f59e0b);
+      --warn-bg: var(--color-background-warning, rgba(245, 158, 11, 0.14));
+      --danger: var(--color-text-danger, #ef4444);
+      --danger-bg: var(--color-background-danger, rgba(239, 68, 68, 0.14));
+      --font-main: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: var(--font-main);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .title-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    .status-pill {
+      font-size: 11px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .status-pill-ok {
+      background: var(--good-bg);
+      color: var(--good);
+    }
+
+    .status-pill-warn {
+      background: var(--warn-bg);
+      color: var(--warn);
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border-color);
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: opacity 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn:hover {
+      opacity: 0.88;
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn-sm {
+      padding: 3px 9px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: transparent;
+    }
+
+    .btn-danger {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border-color: transparent;
+    }
+
+    .tabs-bar {
+      display: flex;
+      gap: 6px;
+    }
+
+    .tab {
+      border: 1px solid var(--border-color);
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+      padding: 5px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .tab-active {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .rec-banner {
+      padding: 9px 13px;
+      border-radius: 9px;
+      border: 1px solid var(--border-color);
+      font-size: 12px;
+    }
+
+    .rec-ok {
+      background: var(--accent-bg);
+    }
+
+    .rec-warn {
+      background: var(--warn-bg);
+    }
+
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .card-active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+
+    .card-disabled {
+      opacity: 0.55;
+    }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+    }
+
+    .card-title-wrap {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .card-name-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .active-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--good);
+      flex-shrink: 0;
+    }
+
+    .card-name {
+      font-size: 14px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .card-sub {
+      font-size: 11px;
+      color: var(--text-tertiary);
+      margin-top: 2px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .badge {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .badge-plan {
+      background: var(--bg-tertiary);
+      color: var(--text-secondary);
+    }
+
+    .badge-ok {
+      background: var(--good-bg);
+      color: var(--good);
+    }
+
+    .badge-warn {
+      background: var(--warn-bg);
+      color: var(--warn);
+    }
+
+    .badge-danger {
+      background: var(--danger-bg);
+      color: var(--danger);
+    }
+
+    .badge-muted {
+      background: var(--bg-tertiary);
+      color: var(--text-tertiary);
+    }
+
+    .pill-active {
+      font-size: 11px;
+      color: var(--accent);
+      background: var(--accent-bg);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .pill-best {
+      font-size: 11px;
+      color: var(--good);
+      background: var(--good-bg);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .quota-block {
+      background: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .quota-row-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+    }
+
+    .quota-label {
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .quota-val {
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--bg-tertiary);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+
+    .bar-good {
+      background: var(--good);
+    }
+
+    .bar-warn {
+      background: var(--warn);
+    }
+
+    .bar-danger {
+      background: var(--danger);
+    }
+
+    .bar-unknown {
+      background: var(--text-tertiary);
+      opacity: 0.4;
+    }
+
+    .quota-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
+    .countdown {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .countdown-expired {
+      color: var(--good);
+      font-weight: 500;
+    }
+
+    .card-notes {
+      font-size: 11px;
+      color: var(--text-secondary);
+      background: var(--bg-tertiary);
+      padding: 4px 8px;
+      border-radius: 6px;
+    }
+
+    .card-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding-top: 2px;
+    }
+
+    .footer-sync {
+      font-size: 11px;
+      color: var(--text-tertiary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .empty-state {
+      padding: 24px;
+      text-align: center;
+      color: var(--text-secondary);
+      font-size: 12px;
+    }
+
+    .alert-toast {
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: var(--danger-bg);
+      color: var(--danger);
+      font-size: 12px;
+    }
+
+    .info-toast {
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: var(--good-bg);
+      color: var(--good);
+      font-size: 12px;
+    }
+
+    .usage-line {
+      font-size: 11px;
+      color: var(--text-secondary);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0 2px;
+    }
+
+    .usage-line strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.5);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 999;
+    }
+
+    .modal {
+      width: 100%;
+      max-width: 420px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+    }
+
+    .modal h3 {
+      margin: 0 0 10px;
+      font-size: 15px;
+    }
+
+    .modal-section-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-tertiary);
+      margin-top: 4px;
+      border-top: 1px dashed var(--border-color);
+      padding-top: 8px;
+    }
+
+    form {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    input[type="text"],
+    input[type="number"],
+    select {
+      width: 100%;
+      padding: 7px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-family: inherit;
+    }
+
+    .checkbox-inline {
+      flex-direction: row;
+      align-items: center;
+      gap: 8px;
+      color: var(--text-primary);
+    }
+
+    .form-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 6px;
+    }
+
+    .modal-right-btns {
+      display: flex;
+      gap: 8px;
+    }
+
+    @media (max-width: 480px) {
+      .form-grid-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <!-- APP_SCRIPT -->
+</body>
+</html>

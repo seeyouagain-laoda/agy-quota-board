@@ -1,0 +1,807 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import {
+  RESOURCE_MIME_TYPE,
+  registerAppResource,
+  registerAppTool,
+} from "@modelcontextprotocol/ext-apps/server";
+import { z } from "zod";
+import {
+  AccountRecord,
+  ModelGroupKey,
+  PlanTier,
+  QuotaBoardState,
+  createAccountRecord,
+  evaluateWindow,
+  formatDurationZh,
+  hasFiveHourWindow,
+  loadState,
+  pushEvent,
+  readAccountTodayTokens,
+  recommendAccounts,
+  resolvePrismSnapshotPath,
+  saveState,
+} from "../shared/store.js";
+
+const APP_URI = "ui://quota-board/app.html";
+
+function parseCliArgs(): { dataDir?: string; pluginRoot?: string } {
+  let dataDir: string | undefined;
+  let pluginRoot: string | undefined;
+  for (const arg of process.argv.slice(2)) {
+    if (arg.startsWith("--data_dir=")) {
+      dataDir = arg.slice("--data_dir=".length);
+    } else if (arg.startsWith("--plugin_root=")) {
+      pluginRoot = arg.slice("--plugin_root=".length);
+    }
+  }
+  return { dataDir, pluginRoot };
+}
+
+const CLI = parseCliArgs();
+if (CLI.dataDir && !process.env.PLUGIN_DATA) {
+  process.env.PLUGIN_DATA = CLI.dataDir;
+}
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_PLUGIN_ROOT = CLI.pluginRoot || process.env.PLUGIN_ROOT || path.resolve(__dirname, "..");
+
+function resolveHtmlPath(): string {
+  if (process.env.AGY_QUOTA_BOARD_HTML) {
+    return process.env.AGY_QUOTA_BOARD_HTML;
+  }
+  return path.join(DEFAULT_PLUGIN_ROOT, "dist", "app.html");
+}
+
+type PrismBridgeStatus = "connected" | "waiting_snapshot" | "patch_missing" | "prism_not_found";
+
+function resolvePrismStorePath(): string {
+  return path.join(
+    os.homedir(),
+    ".gemini",
+    "config",
+    "plugins",
+    "obsidian-prism",
+    "vendor",
+    "pulse-dashboard",
+    "sidecars",
+    "panel",
+    "store.mjs",
+  );
+}
+
+/** 只读检测美化插件与桥接补丁状态，便于在插件升级后提醒用户 */
+function checkPrismBridgeStatus(): PrismBridgeStatus {
+  const storePath = resolvePrismStorePath();
+  if (!fs.existsSync(storePath)) {
+    return fs.existsSync(resolvePrismSnapshotPath()) ? "connected" : "prism_not_found";
+  }
+  try {
+    const content = fs.readFileSync(storePath, "utf-8");
+    if (!content.includes("exportQuotaSnapshotForBoard")) {
+      return "patch_missing";
+    }
+  } catch {
+    return "waiting_snapshot";
+  }
+  return fs.existsSync(resolvePrismSnapshotPath()) ? "connected" : "waiting_snapshot";
+}
+
+const PRISM_HELPER_SNIPPET = `
+import { mkdirSync as _agyMkdirSync, readFileSync as _agyReadFileSync, renameSync as _agyRenameSync, writeFileSync as _agyWriteFileSync } from 'node:fs';
+import { homedir as _agyHomedir } from 'node:os';
+import { join as _agyJoin } from 'node:path';
+
+/**
+ * 将当前登录账号的邮箱与实时配额快照以原子方式写入共享只读文件，
+ * 供 agy-quota-board 多账号看板插件同步，绝不发送额外网络请求。
+ */
+function exportQuotaSnapshotForBoard(user, quota, identity, at) {
+  try {
+    if (!Array.isArray(quota) || !quota.length) return;
+    const email = typeof user?.userStatus?.email === 'string' ? user.userStatus.email.trim() : '';
+    const displayName = typeof user?.userStatus?.name === 'string' ? user.userStatus.name.trim() : '';
+    const accountKey = identity || email || 'local';
+    const dataDir = _agyJoin(_agyHomedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-quota-board');
+    _agyMkdirSync(dataDir, { recursive: true });
+    const snapPath = _agyJoin(dataDir, 'prism_snapshot.json');
+    let existing = { version: 1, currentAccountKey: accountKey, updatedAt: '', accounts: {} };
+    try {
+      const raw = _agyReadFileSync(snapPath, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.accounts && typeof parsed.accounts === 'object') {
+        existing = parsed;
+      }
+    } catch {}
+    const isoAt = new Date(at || Date.now()).toISOString();
+    existing.version = 1;
+    existing.currentAccountKey = accountKey;
+    existing.updatedAt = isoAt;
+    existing.accounts[accountKey] = { accountKey, email, displayName, updatedAt: isoAt, groups: quota };
+    const tmpPath = \`\${snapPath}.\${process.pid}.\${Date.now()}.tmp\`;
+    _agyWriteFileSync(tmpPath, JSON.stringify(existing, null, 2), 'utf-8');
+    _agyRenameSync(tmpPath, snapPath);
+  } catch {}
+}
+`;
+
+/**
+ * 在 obsidian-prism 升级覆盖后，安全重装快照导出桥接代码。
+ */
+function repairPrismBridge(): { ok: boolean; message: string } {
+  const storePath = resolvePrismStorePath();
+  if (!fs.existsSync(storePath)) {
+    return { ok: false, message: "未找到 obsidian-prism 的 store.mjs，请确认已安装美化插件。" };
+  }
+  const orig = fs.readFileSync(storePath, "utf-8");
+  if (orig.includes("exportQuotaSnapshotForBoard")) {
+    return { ok: true, message: "美化插件桥接补丁已存在，无需重复安装。" };
+  }
+
+  // 在最后一条静态 import 之后插入独立 helper（自带不冲突的 _agy* 别名）
+  const importMatches = [...orig.matchAll(/^import\s.+?;[ \t]*$/gm)];
+  if (!importMatches.length) {
+    return { ok: false, message: "store.mjs 结构与预期不符，无法安全自动插入。" };
+  }
+  const lastImport = importMatches[importMatches.length - 1];
+  const insertPos = (lastImport.index ?? 0) + lastImport[0].length;
+
+  let next = orig.slice(0, insertPos) + "\n" + PRISM_HELPER_SNIPPET + orig.slice(insertPos);
+
+  // 兼容 v1.0.8 (Date.now()) 与 v1.0.9 (fetchedAt ?? Date.now())，优先精准挂载主路径成功出口
+  const v109Re = /(this\.quota\s*=\s*primaryQuota;\s*\r?\n\s*this\.quotaAt\s*=\s*fetchedAt\s*\?\?\s*Date\.now\(\);)/g;
+  const v108Re = /(this\.quota\s*=\s*[^;\n]+;\s*\r?\n\s*this\.quotaAt\s*=\s*Date\.now\(\);)/g;
+  let hits = 0;
+  if (v109Re.test(next)) {
+    next = next.replace(v109Re, (match) => {
+      hits += 1;
+      return `${match}\n      exportQuotaSnapshotForBoard(user, this.quota, this.identity, this.quotaAt);`;
+    });
+  } else {
+    next = next.replace(v108Re, (match) => {
+      hits += 1;
+      return `${match}\n      exportQuotaSnapshotForBoard(user, this.quota, this.identity, this.quotaAt);`;
+    });
+  }
+
+  if (hits === 0) {
+    return { ok: false, message: "未匹配到 store.mjs 中的配额赋值位置，建议联系助手适配新版。" };
+  }
+
+  fs.writeFileSync(`${storePath}.bak_board`, orig, "utf-8");
+  fs.writeFileSync(storePath, next, "utf-8");
+  return {
+    ok: true,
+    message: `已成功为美化插件重连快照桥接（匹配 ${hits} 处出口）。重启一次 Antigravity 即可生效。`,
+  };
+}
+
+function resolveAccount(state: QuotaBoardState, idOrName: string): AccountRecord | undefined {
+  const key = idOrName.trim().toLowerCase();
+  return state.accounts.find(
+    (a) => a.id.toLowerCase() === key || a.name.toLowerCase() === key,
+  );
+}
+
+/** 构造返回给 UI 与 Model 的统一视图负载 */
+function buildBoardPayload(state: QuotaBoardState) {
+  const nowMs = Date.now();
+  const accounts = state.accounts.map((acc) => {
+    const gemini5h = evaluateWindow(acc.groups.gemini.fiveHour, nowMs);
+    const geminiWeek = evaluateWindow(acc.groups.gemini.weekly, nowMs);
+    const claude5h = evaluateWindow(acc.groups.claude_gpt.fiveHour, nowMs);
+    const claudeWeek = evaluateWindow(acc.groups.claude_gpt.weekly, nowMs);
+
+    return {
+      id: acc.id,
+      name: acc.name,
+      label: acc.label,
+      email: acc.email || "",
+      lastPrismSyncAt: acc.lastPrismSyncAt || null,
+      plan: acc.plan,
+      enabled: acc.enabled,
+      notes: acc.notes,
+      supports5h: hasFiveHourWindow(acc.plan),
+      isActive: acc.id === state.activeAccountId,
+      todayUsage: readAccountTodayTokens(acc.prismIdentity),
+      stats: acc.stats,
+      groups: {
+        gemini: { fiveHour: gemini5h, weekly: geminiWeek },
+        claude_gpt: { fiveHour: claude5h, weekly: claudeWeek },
+      },
+    };
+  });
+
+  return {
+    generatedAt: new Date(nowMs).toISOString(),
+    activeAccountId: state.activeAccountId,
+    bridgeStatus: checkPrismBridgeStatus(),
+    lastPrismSyncAt: state.lastPrismSyncAt || null,
+    accounts,
+    recommendations: {
+      gemini: recommendAccounts(state, "gemini", nowMs),
+      claude_gpt: recommendAccounts(state, "claude_gpt", nowMs),
+    },
+  };
+}
+
+function buildTextSummary(state: QuotaBoardState, focusGroup: ModelGroupKey = "gemini"): string {
+  const payload = buildBoardPayload(state);
+  const recs = payload.recommendations[focusGroup];
+  const active = payload.accounts.find((a) => a.isActive);
+  const lines: string[] = [
+    `当前激活账号：${active ? `${active.name} (${active.plan.toUpperCase()})` : "未设置"}`,
+    `模型组视图：${focusGroup === "gemini" ? "Gemini 系列" : "Claude / GPT 系列"}`,
+    "",
+    "各账号实时额度：",
+  ];
+
+  for (const r of recs) {
+    const acc = payload.accounts.find((a) => a.id === r.accountId)!;
+    const mark = acc.isActive ? "[当前] " : "";
+    const statusTag =
+      r.status === "ready"
+        ? "可用"
+        : r.status === "cooldown_5h"
+          ? "5h冷却"
+          : r.status === "weekly_exhausted"
+            ? "周限已满"
+            : "已停用";
+    lines.push(`- ${mark}${acc.name} (${acc.plan.toUpperCase()} · ${statusTag})：${r.reason}`);
+  }
+
+  const best = recs.find((r) => r.status === "ready");
+  if (best) {
+    lines.push("", `任务分配建议：优先考虑「${best.accountName}」—— ${best.reason}。`);
+  } else {
+    lines.push("", "任务分配建议：当前记录中暂无可用账号，请检查其他账号是否已过刷新时间或校准额度。");
+  }
+  return lines.join("\n");
+}
+
+function applyCalibration(params: {
+  state: QuotaBoardState;
+  accountIdOrName: string;
+  groupKey: ModelGroupKey;
+  fiveHourPct?: number;
+  fiveHourResetMinutes?: number;
+  weeklyPct?: number;
+  weeklyResetHours?: number;
+  notes?: string;
+}): { ok: boolean; message: string; state: QuotaBoardState } {
+  const acc = resolveAccount(params.state, params.accountIdOrName);
+  if (!acc) {
+    return {
+      ok: false,
+      message: `未找到账号 "${params.accountIdOrName}"`,
+      state: params.state,
+    };
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const group = acc.groups[params.groupKey];
+
+  if (typeof params.fiveHourPct === "number") {
+    group.fiveHour.remainingPct = Math.max(0, Math.min(100, Math.round(params.fiveHourPct)));
+    group.fiveHour.lastCalibratedAt = nowIso;
+    group.fiveHour.callsSinceCalibration = 0;
+    group.fiveHour.sessionsSinceCalibration = 0;
+  }
+  if (typeof params.fiveHourResetMinutes === "number") {
+    group.fiveHour.resetAt =
+      params.fiveHourResetMinutes > 0
+        ? new Date(nowMs + params.fiveHourResetMinutes * 60000).toISOString()
+        : null;
+  }
+
+  if (typeof params.weeklyPct === "number") {
+    group.weekly.remainingPct = Math.max(0, Math.min(100, Math.round(params.weeklyPct)));
+    group.weekly.lastCalibratedAt = nowIso;
+    group.weekly.callsSinceCalibration = 0;
+    group.weekly.sessionsSinceCalibration = 0;
+  }
+  if (typeof params.weeklyResetHours === "number") {
+    group.weekly.resetAt =
+      params.weeklyResetHours > 0
+        ? new Date(nowMs + params.weeklyResetHours * 3600000).toISOString()
+        : null;
+  }
+
+  if (typeof params.notes === "string") {
+    acc.notes = params.notes.trim();
+  }
+  acc.updatedAt = nowIso;
+
+  const summaryParts: string[] = [];
+  if (typeof params.fiveHourPct === "number") summaryParts.push(`5h=${params.fiveHourPct}%`);
+  if (typeof params.fiveHourResetMinutes === "number") {
+    summaryParts.push(`5h刷新=${formatDurationZh(params.fiveHourResetMinutes * 60000)}`);
+  }
+  if (typeof params.weeklyPct === "number") summaryParts.push(`周=${params.weeklyPct}%`);
+  if (typeof params.weeklyResetHours === "number") {
+    summaryParts.push(`周刷新=${formatDurationZh(params.weeklyResetHours * 3600000)}`);
+  }
+
+  pushEvent(params.state, {
+    timestamp: nowIso,
+    accountId: acc.id,
+    accountName: acc.name,
+    eventType: "calibrate",
+    modelName: params.groupKey,
+    groupKey: params.groupKey,
+    workspace: "额度校准",
+    callsDelta: 0,
+    summary: `校准 ${acc.name} (${params.groupKey}): ${summaryParts.join(", ") || "更新备注"}`,
+  });
+
+  saveState(params.state);
+  return {
+    ok: true,
+    message: `已更新「${acc.name}」的 ${params.groupKey} 额度记录。`,
+    state: params.state,
+  };
+}
+
+function createServer(): McpServer {
+  const server = new McpServer(
+    { name: "agy-quota-board", version: "1.0.0" },
+    { capabilities: { resources: {}, tools: {} } },
+  );
+
+  // 注册交互式 HTML UI 资源
+  registerAppResource(
+    server,
+    "多账号额度监控看板",
+    APP_URI,
+    {
+      description: "Google Antigravity 多账号 5 小时与周额度纯本地监控看板",
+      _meta: { ui: { prefersBorder: false } },
+    },
+    async () => {
+      const htmlPath = resolveHtmlPath();
+      const html = fs.existsSync(htmlPath)
+        ? fs.readFileSync(htmlPath, "utf-8")
+        : "<!doctype html><html><body><p>看板资源尚未构建，请运行 npm run build。</p></body></html>";
+      return {
+        contents: [
+          {
+            uri: APP_URI,
+            mimeType: RESOURCE_MIME_TYPE,
+            text: html,
+            _meta: { ui: { prefersBorder: false } },
+          },
+        ],
+      };
+    },
+  );
+
+  // 主入口工具：侧边栏 "+"、左侧全局菜单、对话内联卡片
+  registerAppTool(
+    server,
+    "open_quota_board",
+    {
+      title: "账号额度监控",
+      description:
+        "打开 Google Antigravity 多账号 5 小时及周额度可视化监控看板，展示各账号剩余百分比、到期倒计时、自动捕获的调用统计和任务分配推荐。",
+      inputSchema: {
+        focusGroup: z.enum(["gemini", "claude_gpt"]).optional(),
+      },
+      _meta: {
+        ui: { resourceUri: APP_URI },
+        "com.google.antigravity/ui": {
+          entrypoints: [
+            { type: "aux_pane", title: "账号额度监控" },
+            { type: "global", title: "账号额度监控" },
+          ],
+        },
+      },
+    },
+    async (args) => {
+      const state = loadState();
+      const focusGroup: ModelGroupKey = args?.focusGroup || "gemini";
+      const payload = buildBoardPayload(state);
+      return {
+        content: [{ type: "text", text: buildTextSummary(state, focusGroup) }],
+        structuredContent: payload,
+      };
+    },
+  );
+
+  // Model 查询工具：快速文字总结，无需弹窗
+  server.registerTool(
+    "get_quota_summary",
+    {
+      title: "查询多账号额度摘要",
+      description:
+        "查询所有 Google Antigravity 账号的 5 小时滚动限额、周额度剩余、重置倒计时及优先分配建议（纯文字摘要）。",
+      inputSchema: {
+        focusGroup: z.enum(["gemini", "claude_gpt"]).optional(),
+      },
+    },
+    async (args) => {
+      const state = loadState();
+      const focusGroup: ModelGroupKey = args?.focusGroup || "gemini";
+      return {
+        content: [{ type: "text", text: buildTextSummary(state, focusGroup) }],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  // Model + App 切换当前使用标记（绝不操作登录态，仅切换本地记账归属）
+  server.registerTool(
+    "switch_active_account",
+    {
+      title: "切换当前记账账号",
+      description:
+        "标记用户当前正在使用哪一个 Google 账号，后续 Hooks 自动统计的会话和调用轮次将归属到该账号（仅更新本地台账归属，不会修改客户端登录凭证）。",
+      inputSchema: {
+        accountIdOrName: z.string().describe("账号 ID 或账号名称"),
+      },
+    },
+    async ({ accountIdOrName }) => {
+      const state = loadState();
+      const acc = resolveAccount(state, accountIdOrName);
+      if (!acc) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `未找到账号 "${accountIdOrName}"，请先确认账号名称。` }],
+        };
+      }
+      state.activeAccountId = acc.id;
+      pushEvent(state, {
+        timestamp: new Date().toISOString(),
+        accountId: acc.id,
+        accountName: acc.name,
+        eventType: "switch",
+        modelName: "-",
+        groupKey: "gemini",
+        workspace: "本地台账",
+        callsDelta: 0,
+        summary: `当前记账账号切换为 ${acc.name}`,
+      });
+      saveState(state);
+      return {
+        content: [
+          {
+            type: "text",
+            text: `已将当前活跃记账账号切换为「${acc.name}」。\n\n${buildTextSummary(state)}`,
+          },
+        ],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  // Model 校准工具
+  server.registerTool(
+    "calibrate_account_quota",
+    {
+      title: "校准账号额度与重置时间",
+      description:
+        "录入或校准某个账号在指定模型组（gemini 或 claude_gpt）的 5 小时剩余百分比、距离 5 小时刷新的剩余分钟数、周剩余百分比以及距离周重置的剩余小时数。",
+      inputSchema: {
+        accountIdOrName: z.string().describe("账号 ID 或名称"),
+        groupKey: z.enum(["gemini", "claude_gpt"]).default("gemini"),
+        fiveHourPct: z.number().min(0).max(100).optional(),
+        fiveHourResetMinutes: z.number().min(0).max(600).optional(),
+        weeklyPct: z.number().min(0).max(100).optional(),
+        weeklyResetHours: z.number().min(0).max(24 * 14).optional(),
+        notes: z.string().optional(),
+      },
+    },
+    async (args) => {
+      const state = loadState();
+      const result = applyCalibration({
+        state,
+        accountIdOrName: args.accountIdOrName,
+        groupKey: args.groupKey,
+        fiveHourPct: args.fiveHourPct,
+        fiveHourResetMinutes: args.fiveHourResetMinutes,
+        weeklyPct: args.weeklyPct,
+        weeklyResetHours: args.weeklyResetHours,
+        notes: args.notes,
+      });
+      if (!result.ok) {
+        return { isError: true, content: [{ type: "text", text: result.message }] };
+      }
+      return {
+        content: [{ type: "text", text: `${result.message}\n\n${buildTextSummary(result.state, args.groupKey)}` }],
+        structuredContent: buildBoardPayload(result.state),
+      };
+    },
+  );
+
+  // Model 新增/编辑账号工具
+  server.registerTool(
+    "upsert_account",
+    {
+      title: "新增或更新账号档案",
+      description: "新增一个 Google Antigravity 账号记录或更新现有账号名称、套餐档位与分配备注（严禁填入密码或 Token）。",
+      inputSchema: {
+        id: z.string().optional(),
+        name: z.string().describe("账号显示名称，如：主力号A"),
+        label: z.string().optional().describe("脱敏副标题，如：gmail前缀或用途"),
+        plan: z.enum(["ultra", "pro", "plus", "free"]).optional(),
+        enabled: z.boolean().optional(),
+        notes: z.string().optional(),
+      },
+    },
+    async (args) => {
+      const state = loadState();
+      const existing = args.id
+        ? state.accounts.find((a) => a.id === args.id)
+        : resolveAccount(state, args.name);
+
+      if (existing) {
+        existing.name = args.name.trim();
+        if (typeof args.label === "string") existing.label = args.label.trim();
+        if (args.plan) existing.plan = args.plan;
+        if (typeof args.enabled === "boolean") existing.enabled = args.enabled;
+        if (typeof args.notes === "string") existing.notes = args.notes.trim();
+        existing.updatedAt = new Date().toISOString();
+      } else {
+        const created = createAccountRecord({
+          id: args.id,
+          name: args.name,
+          label: args.label,
+          plan: args.plan as PlanTier | undefined,
+          notes: args.notes,
+        });
+        if (typeof args.enabled === "boolean") created.enabled = args.enabled;
+        state.accounts.push(created);
+      }
+
+      saveState(state);
+      return {
+        content: [{ type: "text", text: `已保存账号「${args.name}」。\n\n${buildTextSummary(state)}` }],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  // ================= App-only 工具（仅供 UI 交互实时调用） =================
+
+  server.registerTool(
+    "repair_prism_bridge",
+    {
+      title: "重连美化插件快照桥接",
+      description:
+        "当用户升级 obsidian-prism 美化插件后若快照桥接被覆盖，自动在 store.mjs 安全重装只读快照导出补丁。",
+      inputSchema: {},
+    },
+    async () => {
+      const res = repairPrismBridge();
+      const state = loadState();
+      return {
+        isError: !res.ok,
+        content: [{ type: "text", text: res.message }],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  server.registerTool(
+    "app_repair_prism_bridge",
+    {
+      description: "UI 一键重连美化插件快照桥接",
+      inputSchema: {},
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async () => {
+      const res = repairPrismBridge();
+      const state = loadState();
+      return {
+        isError: !res.ok,
+        content: [{ type: "text", text: res.message }],
+        structuredContent: {
+          ...buildBoardPayload(state),
+          bridgeRepairMessage: res.message,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "app_get_board_state",
+    {
+      description: "UI 定时或手动刷新完整看板状态",
+      inputSchema: {},
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async () => {
+      const state = loadState();
+      return {
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  server.registerTool(
+    "app_switch_account",
+    {
+      description: "UI 一键切换当前活跃记账账号",
+      inputSchema: { accountId: z.string() },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async ({ accountId }) => {
+      const state = loadState();
+      const acc = state.accounts.find((a) => a.id === accountId);
+      if (!acc) {
+        return { isError: true, content: [{ type: "text", text: "账号不存在" }] };
+      }
+      state.activeAccountId = acc.id;
+      pushEvent(state, {
+        timestamp: new Date().toISOString(),
+        accountId: acc.id,
+        accountName: acc.name,
+        eventType: "switch",
+        modelName: "-",
+        groupKey: "gemini",
+        workspace: "看板操作",
+        callsDelta: 0,
+        summary: `在看板切换记账账号为 ${acc.name}`,
+      });
+      saveState(state);
+      return {
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  server.registerTool(
+    "app_upsert_account",
+    {
+      description: "UI 新增或修改账号",
+      inputSchema: {
+        id: z.string().optional(),
+        name: z.string(),
+        label: z.string().optional(),
+        plan: z.enum(["ultra", "pro", "plus", "free"]),
+        enabled: z.boolean().optional(),
+        notes: z.string().optional(),
+      },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async (args) => {
+      const state = loadState();
+      const existing = args.id ? state.accounts.find((a) => a.id === args.id) : undefined;
+      if (existing) {
+        existing.name = args.name.trim() || existing.name;
+        existing.label = (args.label ?? existing.label).trim();
+        existing.plan = args.plan;
+        if (typeof args.enabled === "boolean") existing.enabled = args.enabled;
+        existing.notes = (args.notes ?? existing.notes).trim();
+        existing.updatedAt = new Date().toISOString();
+      } else {
+        const created = createAccountRecord({
+          name: args.name.trim() || `谷歌账号 ${state.accounts.length + 1}`,
+          label: args.label,
+          plan: args.plan,
+          notes: args.notes,
+        });
+        if (typeof args.enabled === "boolean") created.enabled = args.enabled;
+        state.accounts.push(created);
+      }
+      saveState(state);
+      return {
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  server.registerTool(
+    "app_delete_account",
+    {
+      description: "UI 删除账号记录",
+      inputSchema: { accountId: z.string() },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async ({ accountId }) => {
+      const state = loadState();
+      if (state.accounts.length <= 1) {
+        return { isError: true, content: [{ type: "text", text: "至少保留一个账号记录" }] };
+      }
+      state.accounts = state.accounts.filter((a) => a.id !== accountId);
+      if (state.activeAccountId === accountId) {
+        state.activeAccountId = state.accounts[0].id;
+      }
+      saveState(state);
+      return {
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  server.registerTool(
+    "app_calibrate_quota",
+    {
+      description: "UI 校准指定账号的 5 小时及周额度状态",
+      inputSchema: {
+        accountId: z.string(),
+        groupKey: z.enum(["gemini", "claude_gpt"]),
+        fiveHourPct: z.number().min(0).max(100).optional(),
+        fiveHourResetMinutes: z.number().min(0).max(600).optional(),
+        weeklyPct: z.number().min(0).max(100).optional(),
+        weeklyResetHours: z.number().min(0).max(24 * 14).optional(),
+        notes: z.string().optional(),
+      },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async (args) => {
+      const state = loadState();
+      const result = applyCalibration({
+        state,
+        accountIdOrName: args.accountId,
+        groupKey: args.groupKey,
+        fiveHourPct: args.fiveHourPct,
+        fiveHourResetMinutes: args.fiveHourResetMinutes,
+        weeklyPct: args.weeklyPct,
+        weeklyResetHours: args.weeklyResetHours,
+        notes: args.notes,
+      });
+      if (!result.ok) {
+        return { isError: true, content: [{ type: "text", text: result.message }] };
+      }
+      return {
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: buildBoardPayload(result.state),
+      };
+    },
+  );
+
+  server.registerTool(
+    "app_toggle_alert",
+    {
+      description: "UI 切换新会话冷却提醒开关",
+      inputSchema: { enabled: z.boolean() },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async ({ enabled }) => {
+      const state = loadState();
+      state.enableCooldownAlert = enabled;
+      saveState(state);
+      return {
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  server.registerTool(
+    "app_clear_events",
+    {
+      description: "UI 清空历史自动记录流水",
+      inputSchema: {},
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async () => {
+      const state = loadState();
+      state.events = [];
+      saveState(state);
+      return {
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  return server;
+}
+
+async function main(): Promise<void> {
+  const server = createServer();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+void main();

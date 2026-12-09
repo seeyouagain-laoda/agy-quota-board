@@ -1,0 +1,12 @@
+{
+  "name": "agy-quota-board",
+  "displayName": "多账号额度监控台账",
+  "version": "1.0.0",
+  "description": "绝对安全、零风控的 Google Antigravity 多账号 5 小时/周额度监控台账插件。不做反代、不托管凭证、不自动切号，通过官方 Hooks 自动记录使用轮次与重置倒计时，提供可视化侧边栏看板与任务分配建议。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开多账号额度监控看板，帮我看看哪个账号现在额度最充裕",
+    "添加我的 4 个 Google Antigravity 账号到监控台账",
+    "我刚切到账号 2，Gemini 剩 75%，大约 2 小时后刷新，帮我记录一下"
+  ]
+}
