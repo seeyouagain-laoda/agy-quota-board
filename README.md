@@ -1,7 +1,12 @@
 # Google Antigravity 多账号额度监控台账 (`agy-quota-board`)
 
 > **AI 协同开发说明 (AI-Authored Notice)**  
-> 本项目的架构设计、TypeScript/Node.js 核心逻辑、MCP App 前端看板与文档均由 **AI（Google Antigravity / Gemini）** 在用户真实使用场景下从零编写与迭代调试完成。
+> 本项目的架构设计、TypeScript/Node.js 核心逻辑、MCP App 前端看板与文档均由 **AI（Google Antigravity / Gemini）** 编写与调试完成。
+>
+> **实测范围与自改提示**：  
+> - 本项目目前**仅在 Google Antigravity 的 Google AI Pro 个人账号（即日常说的谷歌/jio 账号）环境下实际测试通过**；**其他订阅档位（如 Ultra / Plus / Free）、团队账号或其他 AI 平台账号均未做过实测**。  
+> - 无论你使用的是否同款账号、或者想新增/魔改功能，**都可以直接把本仓库丢给你的 AI 助手作为参考，让 AI 按你的实际需求修改适配**。
+> - **是否必须安装美化插件？不是必须的。** 本插件可以完全独立安装运行（手动在看板或对话中录入账号余量即可自动倒计时）；联动 [`RMvdesi/obsidian-prism`](https://github.com/RMvdesi/obsidian-prism) 只是可选项，用于实现切号自动识别与今日 Token 自动统计。
 
 一个**绝对安全、零风控、纯本地**的 Google Antigravity 多账号 **5 小时滚动窗口 + 7 天周额度** 监控看板插件（MCP App）。  
 专为拥有多个 Google AI Pro / Ultra / Free 账号、需要自行对比剩余额度并合理分配任务的用户设计。
@@ -16,7 +21,9 @@
 - **双窗口实时倒计时 & 自动重置**：
   - 按账号展示 **5 小时滚动窗口** 与 **7 天周额度** 剩余百分比，实时秒级走字倒计时。
   - 一旦系统时间超过某账号的 `resetAt` 重置点，看板自动将该窗口标记为已刷新回满血，关机重启也不丢失数据。
-- **联动美化插件 [`RMvdesi/obsidian-prism`](https://github.com/RMvdesi/obsidian-prism)（可选）**：
+- **完全独立运行（美化插件非必装）**：
+  - **不安装美化插件也能正常使用**：你可以直接在看板界面点击「+ 添加」或通过 AI 对话录入多个账号的剩余百分比与刷新时间，插件会自动完成 5 小时 / 7 天双窗口倒计时、过期满血刷新与任务分配推荐。
+- **可选联动美化插件 [`RMvdesi/obsidian-prism`](https://github.com/RMvdesi/obsidian-prism)（装了体验更自动）**：
   - 如果你同时安装了第三方美化插件 **Obsidian Prism**，支持通过无侵入只读快照桥接**零额外请求**自动获取当前登录邮箱与实时配额。
   - **切号自动识别**：当你在 Antigravity 客户端切换登录另一个 Google 账号时，看板自动识别邮箱指纹并建档/切换当前激活账号，同时完整保留之前账号的水位与倒计时。
   - **今日 Token 消耗对比**：读取 Obsidian Prism 本地落盘的会话统计（`telemetry/history-v1/<accountHash>/`），直观展示各账号今日活跃净新 Token（未命中缓存输入 + 输出）与总 Token 消耗。
