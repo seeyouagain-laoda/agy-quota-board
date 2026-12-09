@@ -14,6 +14,24 @@
 
 ---
 
+## 界面展示
+
+> 以下截图均来自 Google AI Pro 个人账号真实运行环境（账号名称与邮箱已做脱敏处理）：
+
+### 多账号额度监控主看板
+自动记录各账号 5 小时滚动窗口与 7 天周额度、刷新倒计时、今日净 Token 消耗与切换优先推荐：
+
+![多账号额度监控主看板](assets/screenshots/quota-board.png)
+
+### 联动 Obsidian Prism 美化插件效果
+配合 `RMvdesi/obsidian-prism` 实时读取 5h/周配额、上下文试管用量与模型选择状态，无额外风控请求：
+
+| 实时上下文试管 & 5h/周配额悬浮窗 | 客户端模型选择器与当前订阅状态 |
+| :---: | :---: |
+| ![Obsidian Prism 上下文试管弹窗](assets/screenshots/prism-vial.jpg) | ![模型选择器状态](assets/screenshots/model-picker.png) |
+
+---
+
 ## 核心特性
 
 - **零风控安全底线**：
