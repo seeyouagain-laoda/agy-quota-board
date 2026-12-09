@@ -1,13 +1,15 @@
 # Google Antigravity 多账号额度监控台账 (`agy-quota-board`)
 
+> [!IMPORTANT]
+> **强烈建议安装美化插件 [`RMvdesi/obsidian-prism`](https://github.com/RMvdesi/obsidian-prism)！**  
+> 虽然本看板插件不装美化插件也能手动录入独立运行，但**强烈建议先安装 Obsidian Prism 美化插件**：只有搭配它，才能实现**切换 Google 账号自动建档识别、零额外请求自动同步 5h/周实时配额、自动检测可用模型并识别优惠账号、以及各账号今日 Token 消耗统计**。
+
 > **AI 协同开发说明 (AI-Authored Notice)**  
 > 本项目的架构设计、TypeScript/Node.js 核心逻辑、MCP App 前端看板与文档均由 **AI（Google Antigravity / Gemini）** 编写与调试完成。
 >
 > **实测范围与自改提示**：  
 > - 本项目目前已在 Google Antigravity 的 **优惠/合作试用受限账号（日常说的谷歌/Jio 账号，仅开放 Gemini 4 Hydrogen）** 以及 **完整权限 Google AI Pro 个人账号（同时包含全套 Gemini 与 Claude / GPT 配额池）** 下实测通过；**其他订阅档位（如 Ultra / Plus / 纯 Free）、企业团队账号或其他 AI 平台账号均未做过实机账户测试**。  
 > - 无论你使用的是否同款账号、或者想新增/魔改功能，**都可以直接把本仓库丢给你的 AI 助手作为参考，让 AI 按你的实际需求修改适配**。
-> - **是否必须安装美化插件？不是必须，但【强烈建议安装】[`RMvdesi/obsidian-prism`](https://github.com/RMvdesi/obsidian-prism)！**  
->   本插件虽可独立运行（手动录入余量即可倒计时），但**强烈建议先安装 Obsidian Prism 美化插件**：只有配合它，才能实现**切换 Google 账号时自动识别建档、零额外网络请求自动同步真实 5h/周百分比、自动提取可用模型池并判定是否优惠账号、以及各账号今日 Token 消耗统计**，使用体验完全是两个级别。
 
 一个**绝对安全、零风控、纯本地**的 Google Antigravity 多账号 **5 小时滚动窗口 + 7 天周额度** 监控看板插件（MCP App）。  
 专为拥有多个 Google AI Pro / 优惠试用（Jio）/ Ultra / Free 账号、需要自行对比剩余额度与可用模型范围并合理分配任务的用户设计。
