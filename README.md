@@ -4,22 +4,22 @@
 > 本项目的架构设计、TypeScript/Node.js 核心逻辑、MCP App 前端看板与文档均由 **AI（Google Antigravity / Gemini）** 编写与调试完成。
 >
 > **实测范围与自改提示**：  
-> - 本项目目前**仅在 Google Antigravity 的 Google AI Pro 个人账号（即日常说的谷歌/jio 账号）环境下实际测试通过**；**其他订阅档位（如 Ultra / Plus / Free）、团队账号或其他 AI 平台账号均未做过实测**。  
+> - 本项目目前已在 Google Antigravity 的 **优惠/合作试用受限账号（日常说的谷歌/Jio 账号，仅开放 Gemini 4 Hydrogen）** 以及 **完整权限 Google AI Pro 个人账号（同时包含全套 Gemini 与 Claude / GPT 配额池）** 下实测通过；**其他订阅档位（如 Ultra / Plus / 纯 Free）、企业团队账号或其他 AI 平台账号均未做过实机账户测试**。  
 > - 无论你使用的是否同款账号、或者想新增/魔改功能，**都可以直接把本仓库丢给你的 AI 助手作为参考，让 AI 按你的实际需求修改适配**。
 > - **是否必须安装美化插件？不是必须，但【强烈建议安装】[`RMvdesi/obsidian-prism`](https://github.com/RMvdesi/obsidian-prism)！**  
->   本插件虽可独立运行（手动录入余量即可倒计时），但**强烈建议先安装 Obsidian Prism 美化插件**：只有配合它，才能实现**切换 Google 账号时自动识别建档、零额外网络请求自动同步真实 5h/周百分比、以及各账号今日 Token 消耗统计**，使用体验完全是两个级别。
+>   本插件虽可独立运行（手动录入余量即可倒计时），但**强烈建议先安装 Obsidian Prism 美化插件**：只有配合它，才能实现**切换 Google 账号时自动识别建档、零额外网络请求自动同步真实 5h/周百分比、自动提取可用模型池并判定是否优惠账号、以及各账号今日 Token 消耗统计**，使用体验完全是两个级别。
 
 一个**绝对安全、零风控、纯本地**的 Google Antigravity 多账号 **5 小时滚动窗口 + 7 天周额度** 监控看板插件（MCP App）。  
-专为拥有多个 Google AI Pro / Ultra / Free 账号、需要自行对比剩余额度并合理分配任务的用户设计。
+专为拥有多个 Google AI Pro / 优惠试用（Jio）/ Ultra / Free 账号、需要自行对比剩余额度与可用模型范围并合理分配任务的用户设计。
 
 ---
 
 ## 界面展示
 
-> 以下截图均来自 Google AI Pro 个人账号真实运行环境（账号名称与邮箱已做脱敏处理）：
+> 以下截图均来自真实运行环境（账号名称与邮箱已做不透明脱敏处理）：
 
-### 多账号额度监控主看板
-自动记录各账号 5 小时滚动窗口与 7 天周额度、刷新倒计时、今日净 Token 消耗与切换优先推荐：
+### 多账号额度监控主看板（横向合并 + 账号自动分类 + 归档防误触开关）
+支持自动识别 **优惠账号（仅限定模型）** 与 **全模型 Pro 账号**，自动在有 Claude/GPT 配额时**横向并排双组显示**，底部附可收起的 **Google Antigravity 账号分类科普对照表**：
 
 ![多账号额度监控主看板](assets/screenshots/quota-board.png)
 
@@ -37,18 +37,20 @@
 - **零风控安全底线**：
   - **不做反代（2API）、不自动切号、不托管 OAuth `refresh_token` / 密码 / Cookie**，完全避免触发官方反滥用风控。
   - 所有台账状态与倒计时均通过原子写入存储在本地 `~/.gemini/antigravity/plugin_data/agy-quota-board/state.json`。
+- **Gemini 与 Claude / GPT 单卡合并 · 横向并排展示**：
+  - 取消独立 Tab 切换，全账号状态一屏对比：仅有 Gemini 额度的账号卡片**只显示 `Gemini` 区块**；一旦账号拥有 `Claude / GPT` 配额（`3p` 组），卡片自动扩展为**左右横向并排两列**（左 `Gemini`、右 `Claude / GPT`），并清晰标明所属模型组徽章与各自可用/冷却状态。
+- **多维度账号分类 & 「优惠账号」自动识别**：
+  - 优先读取美化插件导出的官方 `userTier`（如 `g1-pro-tier` / `g1-ultra-tier`）、`planInfo`（`planName` / `teamsTier`），并结合 **是否有 5h 滚动窗口** 与 **可用模型白名单指纹** 自动区分 **Free、Google AI Plus、优惠账号（`promo`）、Google AI Pro 正式付费、Google AI Ultra 及团队版**。
+  - 仅开放 1~2 个受限模型的账号（例如 Jio 18 个月活动号 / `Pro - Trial` 仅开放 `Gemini 4 Hydrogen`）自动归类为紫色 **`优惠账号`**，并在额度头部注明限定模型（`仅 Gemini 4 Hydrogen`）。
+  - **来源渠道标注 & 诊断框**：打开「编辑」可直接查看逐条识别依据（窗口机制、可用模型清单、Claude/GPT 状态、官方字段），并可手工标注 `Jio 合作` / `官网直购` / `学生优惠` / `家庭组` 等来源渠道标签。
 - **双窗口实时倒计时 & 自动重置**：
-  - 按账号展示 **5 小时滚动窗口** 与 **7 天周额度** 剩余百分比，实时秒级走字倒计时。
-  - 一旦系统时间超过某账号的 `resetAt` 重置点，看板自动将该窗口标记为已刷新回满血，关机重启也不丢失数据。
-- **完全独立运行（美化插件非必装）**：
-  - **不安装美化插件也能正常使用**：你可以直接在看板界面点击「+ 添加」或通过 AI 对话录入多个账号的剩余百分比与刷新时间，插件会自动完成 5 小时 / 7 天双窗口倒计时、过期满血刷新与任务分配推荐。
-- **可选联动美化插件 [`RMvdesi/obsidian-prism`](https://github.com/RMvdesi/obsidian-prism)（装了体验更自动）**：
-  - 如果你同时安装了第三方美化插件 **Obsidian Prism**，支持通过无侵入只读快照桥接**零额外请求**自动获取当前登录邮箱与实时配额。
-  - **切号自动识别**：当你在 Antigravity 客户端切换登录另一个 Google 账号时，看板自动识别邮箱指纹并建档/切换当前激活账号，同时完整保留之前账号的水位与倒计时。
-  - **今日 Token 消耗对比**：读取 Obsidian Prism 本地落盘的会话统计（`telemetry/history-v1/<accountHash>/`），直观展示各账号今日活跃净新 Token（未命中缓存输入 + 输出）与总 Token 消耗。
-  - **升级自愈桥接**：当 Obsidian Prism 升级覆盖源码时，看板顶部自动检测并提供「一键重连美化插件」（兼容 `v1.0.8` 与 `v1.0.9+`）。
+  - 实时秒级走字倒计时，系统时间越过 `resetAt` 后自动刷新回满血待用；底部提供 **默认收起** 的「Google Antigravity 账号分类规则与额度说明」折叠面板备查。
+- **左侧栏「归档防误触」可视化开关（Windows 适用）**：
+  - 顶部带可视滑块开关（`归档防误触：开 / 关`），点击弹出功能介绍并支持切换：隐藏左侧会话列表悬停时极易误触的「归档」快捷图标，同时完整保留 `...` 三点菜单归档入口。
+- **可选联动美化插件 [`RMvdesi/obsidian-prism`](https://github.com/RMvdesi/obsidian-prism)（强烈建议安装）**：
+  - 零额外请求原子导出 `prism_snapshot.json`，切号秒识别建档、读取 `telemetry/history-v1/` 今日净新 Token 消耗，并在美化插件升级后提供顶部「一键重连美化插件」。
 - **轻量极简界面 + 对话式调度**：
-  - 支持在 Antigravity 左侧导航栏全屏打开、右侧辅助窗格打开，或在对话中直接问 AI：「哪个号还有额度？」「把任务分给哪个账号？」。
+  - 支持侧边栏、全局导航栏全屏打开，或直接在对话中询问 AI：「哪个号还有额度？」「把重任务分给哪个账号？」。
 
 ---
 
@@ -65,22 +67,58 @@
 
 ---
 
-## 工作原理
+## 工作原理与核心架构
 
 ```mermaid
 flowchart LR
-    A["Obsidian Prism<br/>(RMvdesi/obsidian-prism)"] -->|"正常刷新时零额外请求<br/>原子导出脱敏快照"| B["prism_snapshot.json<br/>(当前账号指纹 + 5h/周配额)"]
+    A["Obsidian Prism<br/>(RMvdesi/obsidian-prism)"] -->|"正常刷新时零额外请求<br/>原子导出脱敏快照"| B["prism_snapshot.json<br/>(邮箱指纹 + userTier/planInfo + 模型列表 + 5h/周配额)"]
     A -->|"本地会话 Token 落盘"| C["telemetry/history-v1/<hash>/<br/>(今日净消耗与总 Token)"]
     B --> D["agy-quota-board<br/>MCP Server (dist/server.mjs)"]
     C --> D
-    D <-->|"原子持久化读/写"| E["state.json<br/>(多账号历史水位与倒计时)"]
-    D -->|"MCP App (ui://quota-board/app.html)"| F["Antigravity 侧边栏 / 全局看板<br/>& AI 对话调度助手"]
+    D <-->|"原子持久化读/写"| E["state.json<br/>(多账号历史水位 + 识别分类 + 渠道标注)"]
+    D -->|"MCP App (ui://quota-board/app.html)"| F["横向合并看板<br/>(Gemini / Claude 并排 + 识别诊断 + 归档防误触开关)"]
 ```
 
-### 关键实现细节
-1. **MCP App 单文件前端 (`src/ui/`)**：使用 `@modelcontextprotocol/ext-apps` 官方 SDK 配合 `esbuild` 编译成零外链、自包含的 `dist/app.html`（MIME 类型 `text/html;profile=mcp-app`），自动跟随 Antigravity 亮/暗主题 CSS 变量，规避沙盒 CSP 限制。
-2. **数据防污染保护 (`src/shared/store.ts`)**：当 Antigravity 刚更新或启动瞬间美化插件降级返回全 `0` 且无重置时间的残缺数据时，看板自动拦截丢弃，防止覆盖已有真实水位。
-3. **跨账号指纹匹配**：使用 `sha256(email)` 与邮箱地址绑定账号档案，重命名账号昵称后依然能精准匹配不串号。
+### 1. 快照桥接与零额外风控同步
+- 当用户同时安装了 `RMvdesi/obsidian-prism` 时，本插件通过在其 `vendor/pulse-dashboard/sidecars/panel/store.mjs` 注入轻量导出函数 `exportQuotaSnapshotForBoard`（纯只读、零额外宿主/上游网络请求），在美化插件每次正常刷新配额时，把当前账号的 `email`、官方 `userTier` / `planInfo`、`modelLabels` 以及 `groups`（`5h` 与 `weekly` 窗口）原子写入 `prism_snapshot.json`。
+- **数据防污染保护 (`src/shared/store.ts`)**：当 Antigravity 刚升级或启动瞬间美化插件降级返回全 `0` 且无重置时间的残缺数据时，看板自动拦截丢弃，防止覆盖已有真实水位。
+- **跨账号指纹匹配**：使用 `sha256(email)` 与邮箱地址绑定账号档案，切号即时新建档案或切换当前激活归属，互不串号。
+
+### 2. 多维度账号自动分类与识别引擎（`classifyAccountFromSnap`）
+Google Antigravity 本身不单独售卖，其配额直接绑定 **Google AI / Google One 订阅**与企业授权。不同账号在后台可访问的模型池和刷新机制差异很大，插件采用 **「官方字段 + 窗口特征 + 可用模型指纹」三层识别**：
+
+1. **官方订阅字段读取（优先级最高）**：当快照捕获到官方 `GetUserStatus` 中的 `userTier.id`（如 `g1-pro-tier`、`g1-ultra-tier`、`g1-plus-tier`、`free-tier`）和 `planInfo`（`planName`、`teamsTier`）时，优先据此区分 **Enterprise/Team 企业号**（排除 Google 内部给所有 Pro 映射的默认 `TEAMS_TIER_PRO` 枚举）与 **Ultra / Plus / Free**。
+2. **窗口机制识别**：检查是否存在 `5h` 滚动窗口（`windows["5h"].available === true`）。仅拥有 `weekly` 周额度而无 `5h` 窗口的号自动归入 **Free** 或 **AI Plus**；拥有双窗口的继续进入模型指纹筛选。
+3. **可用模型白名单指纹（识别「优惠账号 / 合作试用号」）**：
+   - 从配额组 `description`（`Models within this group: ...`）及 `modelLabels`（自动去除 `(High)` / `(Medium)` 等推理档位后缀去重）汇总当前账号真实可用的模型数。
+   - **重要规则**：即使官方字段将某些活动/试用账号标为 `Pro - Trial` 或 `g1-pro-tier`，只要其可用模型被锁定在 **1~2 个基础模型**（如仅有 `Gemini 4 Hydrogen`）且未开放 `Claude / GPT` 配额组，系统自动将其识别归类为 **`promo`（优惠账号）**，而不会被官方虚标误判为完整 Pro；一旦将来升级解锁 ≥ 3 个模型，会自动恢复为 **`Pro`**（支持手动固定覆盖 `planManualOverride`）。
+
+#### 关于「来源渠道识别」的能力边界说明
+- **能自动识别的**：权限等级（Free / Plus / 优惠受限 / 正式 Pro / Ultra / 团队版）、是否支持 5h 窗口、实际开放的模型白名单与第三方 Claude 池开关状态。
+- **客观上无法全自动识别的**：Google 下发给客户端的协议里**不包含具体外部购买或活动渠道商名称**（无法从接口直接区分它是**印度 Jio 运营商 18 个月赠品**、**学生 0 元试用**、**Google One 家庭组**还是**第三方成品号**）。
+- **本插件的解法**：在「识别结论」中给出最贴近的特征推断（如「疑似合作优惠或免费试用号：特征吻合 Jio / Pro Trial」），同时在编辑窗口提供可选 **「来源渠道（手工标注）」** 下拉框及完整探测依据列表。
+
+### 3. Google Antigravity 账号分类与额度规则参考
+
+| 账号分类 | 常见来源 / 参考价格 | 额度刷新机制 | 可用模型范围 | 额度特点与超额机制 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Free（免费个人版）** | `$0 / 月` | **仅 7 天周额度**（用完需等下周重置） | 仅基础模型（如 `Gemini 4 Hydrogen` / Flash 级） | 基础周配额；不支持 AI Credits 超额兜底 |
+| **Google AI Plus** | 约 `$4.99–$9.99 / 月`（含部分 0 元入门促销） | **仅 7 天周额度**（Antigravity 内与免费同刷新机制） | 基础模型为主，高阶模型通常锁定 | Antigravity 速率接近 Free 档，主要收益在云盘与常规网页端 |
+| **优惠账号（合作 / 试用）** | Jio 合作赠品（如 18 个月活动）、`Pro - Trial` 试用 | **5 小时滚动 + 7 天周额度**双窗口 | **模型被锁池**：仅开放 1~2 个基础模型（如只给 `Gemini 4 Hydrogen`），锁 `Neon` / `Carbon` / `Claude` | 虽标 `Pro - Trial` 但速率上限低于正式直购 Pro，不解锁第三方池 |
+| **Google AI Pro（正式付费）** | 约 `$19.99 / 月`（含付费学生折扣版） | **5 小时滚动 + 7 天总上限** | 解锁中高阶 Gemini（`Hydrogen` / `Neon` / `Orchestrator`）及 `Claude Opus / Sonnet 5.5` | 主力开发配额；支持开启 AI Credits 按量超额补差 |
+| **Google AI Ultra（5× / 20×）** | 5× 约 `$99.99 / 月` · 20× 约 `$199.99 / 月` | **5 小时滚动 + 7 天总上限** | **全模型旗舰权限**：解锁最高阶 `Gemini 4 Carbon` 及全套 Orchestrator / Claude | 拥有 Pro 的 **5 倍或 20 倍**速率上限 + AI Credits 超额兜底 |
+| **企业 / 团队版** | Google Cloud / Gemini Enterprise（约 `$30/席位` 起） | 按组织席位策略或 Cloud 计量 | 由管理员配置模型白名单 | 具备企业审计与组织配额管理能力 |
+
+> **Work Done 动态计量说明**：Google 官方不公开固定请求次数的绝对上限，而是综合 **模型复杂度 + 上下文长度 + 推理深度 + 多文件重构/终端工作量** 实时扣减 `5h` 与周额度；且当 **7 天周额度耗尽时，5h 窗口会暂停回血**直到周重置。
+
+### 4. 单卡横向合并与 MCP App 前端 (`src/ui/`)
+- **自适应单/双栏网格 (`quota-groups-dual`)**：前端不再使用多 Tab 割裂查看。所有账号均在同一页面显示；如果某账号的 `claude_gpt` 组有数值，其内部自动切换为双列网格，左边显示蓝标 `Gemini`、右边并排显示琥珀标 `Claude / GPT`，保持各卡片高度一致，只在 `< 340px` 窄侧栏回落单列。
+- **单文件打包**：使用 `@modelcontextprotocol/ext-apps` 官方 SDK 配合 `esbuild` 编译成零外链、自包含的 `dist/app.html`（MIME 类型 `text/html;profile=mcp-app`），自动跟随宿主亮/暗主题 CSS 变量。
+
+### 5. 左侧栏「归档防误触」开关原理 (`scripts/patch-hide-archive.ps1`)
+- **解决痛点**：Antigravity 左侧会话列表鼠标悬停时右侧会出现「归档（Archive）」快捷图标，切换对话时容易手滑误归档。
+- **实现原理**：在安全备份原版 `app.asar` 后，解包并在 `dist/preload.js` 注入轻量样式函数 `installHideSidebarArchiveButton()`，向渲染页面插入 CSS `[data-testid="conversation-archive-button"]{display:none!important;}`，从而只隐藏悬停快捷图标；对话右侧 **`...` 三点菜单中的归档功能完整保留**。
+- **可逆与热备切换**：支持通过顶部开关弹窗或脚本 `-Action enable` / `disable` 一键开启/卸载恢复；当客户端正运行占用 `app.asar` 时自动在后台预编译 `app.asar.staged`，用户退出客户端后双击 `应用待生效的归档切换.bat` 即可秒级应用。
 
 ---
 
@@ -114,7 +152,10 @@ flowchart LR
 3. 打开 Antigravity 左侧导航栏中的 **「账号额度监控」**（或直接在对话中发送 `打开多账号额度监控看板`）。
 
 4. **（可选）如果你已安装 `RMvdesi/obsidian-prism`**：
-   - 看板顶部若提示「需要同步桥接」，点击 **「一键重连美化插件」**（或对 AI 说 `重连美化插件桥接`），随后重启一次 Antigravity 即可自动同步所有切号数据与今日 Token 消耗。
+   - 看板顶部若提示「需要同步桥接」，点击 **「一键重连美化插件」**（或对 AI 说 `重连美化插件桥接`），随后重启一次 Antigravity 即可自动同步所有切号、模型池识别与今日 Token 消耗。
+
+5. **（可选 / Windows）启用左侧栏「归档防误触」开关**：
+   - 将 `scripts/patch-hide-archive.ps1` 复制到 `%LOCALAPPDATA%\Programs\Antigravity-Hans\patch-hide-archive.ps1`，即可在看板左上角直接点击 **「归档防误触」** 滑块开关按需开启或关闭。
 
 ---
 
@@ -122,22 +163,25 @@ flowchart LR
 
 ```text
 agy-quota-board/
-├── plugin.json                  # Antigravity 插件清单与推荐提示词
-├── mcp_config.json              # MCP Server 启动配置
-├── build.mjs                    # esbuild 构建脚本（产出 server.mjs 与单文件 app.html）
+├── plugin.json                        # Antigravity 插件清单与推荐提示词
+├── mcp_config.json                    # MCP Server 启动配置
+├── build.mjs                          # esbuild 构建脚本（产出 server.mjs 与单文件 app.html）
 ├── package.json
 ├── tsconfig.json
 ├── assets/
-│   └── logo.svg                 # 插件图标
+│   ├── logo.svg                       # 插件图标
+│   └── screenshots/                   # 脱敏项目展示截图
+├── scripts/
+│   └── patch-hide-archive.ps1         # Windows 左侧栏悬停归档防误触补丁开关脚本
 ├── skills/
 │   └── quota-advisor/
-│       └── SKILL.md             # Agent 调度技能指引
+│       └── SKILL.md                   # Agent 调度技能指引
 └── src/
-    ├── shared/store.ts          # 状态持久化、窗口计算、推荐算法、Prism 快照同步与 Token 汇总
-    ├── server/index.ts          # MCP Server、Tool/Resource 注册与自愈桥接逻辑
+    ├── shared/store.ts                # 状态持久化、窗口计算、三层账号分类引擎、Prism 快照同步与 Token 汇总
+    ├── server/index.ts                # MCP Server、Tool/Resource 注册、自愈桥接与归档开关逻辑
     └── ui/
-        ├── index.html           # 看板 HTML/CSS 模板（支持宿主主题变量与亮暗模式）
-        └── main.ts              # MCP App 客户端交互与秒级倒计时渲染
+        ├── index.html                 # 看板 HTML/CSS 模板（横向双组、亮暗主题与科普折叠面板）
+        └── main.ts                    # MCP App 客户端交互、开关弹窗、诊断明细与秒级倒计时
 ```
 
 ---

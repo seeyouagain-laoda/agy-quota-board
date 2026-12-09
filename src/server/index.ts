@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +12,7 @@ import {
 } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod";
 import {
+  AccountChannel,
   AccountRecord,
   ModelGroupKey,
   PlanTier,
@@ -58,6 +60,107 @@ function resolveHtmlPath(): string {
 }
 
 type PrismBridgeStatus = "connected" | "waiting_snapshot" | "patch_missing" | "prism_not_found";
+type ArchivePatchStatus = "patched" | "patch_missing" | "asar_not_found";
+
+function resolveAntigravityAsarPath(): string {
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  return path.join(localAppData, "Programs", "antigravity", "resources", "app.asar");
+}
+
+function resolveArchivePatchDir(): string {
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  return path.join(localAppData, "Programs", "Antigravity-Hans");
+}
+
+function resolveArchivePatchScriptPath(): string {
+  return path.join(resolveArchivePatchDir(), "patch-hide-archive.ps1");
+}
+
+function getPendingArchiveAction(): "enable" | "disable" | null {
+  try {
+    const stagedAsar = path.join(path.dirname(resolveAntigravityAsarPath()), "app.asar.staged");
+    const metaPath = path.join(resolveArchivePatchDir(), "archive_pending.json");
+    if (!fs.existsSync(stagedAsar) || !fs.existsSync(metaPath)) {
+      return null;
+    }
+    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as { action?: string };
+    return parsed.action === "enable" || parsed.action === "disable" ? parsed.action : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 只读检测左侧任务栏悬停归档按钮隐藏补丁状态 */
+function checkArchivePatchStatus(): ArchivePatchStatus {
+  const asarPath = resolveAntigravityAsarPath();
+  if (!fs.existsSync(asarPath)) {
+    return "asar_not_found";
+  }
+  try {
+    const buf = fs.readFileSync(asarPath);
+    return buf.includes("installHideSidebarArchiveButton") ? "patched" : "patch_missing";
+  } catch {
+    return "patch_missing";
+  }
+}
+
+/** 开启或关闭左侧任务栏悬停「归档」快捷按钮隐藏补丁 */
+function toggleArchivePatch(action: "enable" | "disable"): { ok: boolean; staged?: boolean; message: string } {
+  const status = checkArchivePatchStatus();
+  if (status === "asar_not_found") {
+    return { ok: false, message: "未找到 Antigravity 客户端的 app.asar 文件。" };
+  }
+  if (action === "enable" && status === "patched") {
+    return { ok: true, message: "左侧归档防误触已处于开启状态（悬停归档按钮已隐藏）。" };
+  }
+  if (action === "disable" && status === "patch_missing") {
+    return { ok: true, message: "左侧归档防误触已处于关闭状态（悬停归档按钮正常显示）。" };
+  }
+  const scriptPath = resolveArchivePatchScriptPath();
+  if (!fs.existsSync(scriptPath)) {
+    return { ok: false, message: `未找到补丁脚本：${scriptPath}` };
+  }
+  const actionZh = action === "enable" ? "开启防误触（隐藏悬停归档）" : "关闭防误触（恢复原生归档）";
+  try {
+    const out = execFileSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        scriptPath,
+        "-Action",
+        action,
+        "-NonInteractive",
+        "-StageOnLock",
+      ],
+      { encoding: "utf-8", timeout: 60000 },
+    );
+    if (out.includes("STAGED_")) {
+      const batPath = path.join(resolveArchivePatchDir(), "应用待生效的归档切换.bat");
+      return {
+        ok: true,
+        staged: true,
+        message: `已预编译「${actionZh}」安装包！因 Antigravity 当前正运行占用 app.asar，请完全退出客户端后双击运行 ${batPath}，再重开客户端即生效。`,
+      };
+    }
+    return {
+      ok: true,
+      staged: false,
+      message: `已切换为「${actionZh}」，重启一次 Antigravity 客户端即可生效。`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes("占用") || msg.includes("process cannot access")) {
+      return {
+        ok: false,
+        message: `app.asar 正被客户端占用，请完全退出 Antigravity 后运行「${action === "enable" ? "隐藏左侧归档按钮.bat" : "恢复左侧归档按钮.bat"}」。`,
+      };
+    }
+    return { ok: false, message: `切换失败：${msg}` };
+  }
+}
 
 function resolvePrismStorePath(): string {
   return path.join(
@@ -103,8 +206,25 @@ import { join as _agyJoin } from 'node:path';
 function exportQuotaSnapshotForBoard(user, quota, identity, at) {
   try {
     if (!Array.isArray(quota) || !quota.length) return;
-    const email = typeof user?.userStatus?.email === 'string' ? user.userStatus.email.trim() : '';
-    const displayName = typeof user?.userStatus?.name === 'string' ? user.userStatus.name.trim() : '';
+    const us = user?.userStatus && typeof user.userStatus === 'object' ? user.userStatus : {};
+    const email = typeof us.email === 'string' ? us.email.trim() : '';
+    const displayName = typeof us.name === 'string' ? us.name.trim() : '';
+    const userTier = us.userTier && typeof us.userTier === 'object'
+      ? {
+          id: typeof us.userTier.id === 'string' ? us.userTier.id : '',
+          name: typeof us.userTier.name === 'string' ? us.userTier.name : '',
+          preferredName: typeof us.userTier.preferredName === 'string' ? us.userTier.preferredName : '',
+        }
+      : null;
+    const planInfo = us.planStatus?.planInfo && typeof us.planStatus.planInfo === 'object'
+      ? {
+          planName: typeof us.planStatus.planInfo.planName === 'string' ? us.planStatus.planInfo.planName : '',
+          teamsTier: typeof us.planStatus.planInfo.teamsTier === 'string' ? us.planStatus.planInfo.teamsTier : '',
+        }
+      : null;
+    const modelLabels = Array.isArray(us.cascadeModelConfigData?.clientModelConfigs)
+      ? us.cascadeModelConfigData.clientModelConfigs.map((c) => (typeof c?.label === 'string' ? c.label.trim() : '')).filter(Boolean)
+      : [];
     const accountKey = identity || email || 'local';
     const dataDir = _agyJoin(_agyHomedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-quota-board');
     _agyMkdirSync(dataDir, { recursive: true });
@@ -121,7 +241,16 @@ function exportQuotaSnapshotForBoard(user, quota, identity, at) {
     existing.version = 1;
     existing.currentAccountKey = accountKey;
     existing.updatedAt = isoAt;
-    existing.accounts[accountKey] = { accountKey, email, displayName, updatedAt: isoAt, groups: quota };
+    existing.accounts[accountKey] = {
+      accountKey,
+      email,
+      displayName,
+      userTier,
+      planInfo,
+      modelLabels,
+      updatedAt: isoAt,
+      groups: quota,
+    };
     const tmpPath = \`\${snapPath}.\${process.pid}.\${Date.now()}.tmp\`;
     _agyWriteFileSync(tmpPath, JSON.stringify(existing, null, 2), 'utf-8');
     _agyRenameSync(tmpPath, snapPath);
@@ -203,6 +332,13 @@ function buildBoardPayload(state: QuotaBoardState) {
       email: acc.email || "",
       lastPrismSyncAt: acc.lastPrismSyncAt || null,
       plan: acc.plan,
+      channel: acc.channel || "auto",
+      channelGuess: acc.channelGuess || "",
+      tierBadgeNote: acc.tierBadgeNote || "",
+      detectReasons: acc.detectReasons || [],
+      prismUserTierId: acc.prismUserTierId || "",
+      availableModels: acc.availableModels || [],
+      planManualOverride: Boolean(acc.planManualOverride),
       enabled: acc.enabled,
       notes: acc.notes,
       supports5h: hasFiveHourWindow(acc.plan),
@@ -220,6 +356,9 @@ function buildBoardPayload(state: QuotaBoardState) {
     generatedAt: new Date(nowMs).toISOString(),
     activeAccountId: state.activeAccountId,
     bridgeStatus: checkPrismBridgeStatus(),
+    archivePatchStatus: checkArchivePatchStatus(),
+    archivePendingAction: getPendingArchiveAction(),
+    archivePatchDir: resolveArchivePatchDir(),
     lastPrismSyncAt: state.lastPrismSyncAt || null,
     accounts,
     recommendations: {
@@ -229,13 +368,38 @@ function buildBoardPayload(state: QuotaBoardState) {
   };
 }
 
+function serverChannelLabel(channel?: AccountChannel): string {
+  const map: Record<AccountChannel, string> = {
+    auto: "",
+    official_paid: "官网直购",
+    jio_promo: "Jio 合作号",
+    student: "学生优惠",
+    family: "家庭组",
+    enterprise: "企业/团队",
+    trial_free: "试用/免费",
+    other: "其他来源",
+  };
+  return channel ? map[channel] || "" : "";
+}
+function serverPlanLabel(plan: PlanTier): string {
+  const map: Record<PlanTier, string> = {
+    ultra: "ULTRA",
+    pro: "PRO",
+    plus: "PLUS",
+    promo: "优惠账号",
+    free: "FREE",
+  };
+  return map[plan] || plan.toUpperCase();
+}
+
 function buildTextSummary(state: QuotaBoardState, focusGroup: ModelGroupKey = "gemini"): string {
   const payload = buildBoardPayload(state);
   const recs = payload.recommendations[focusGroup];
+  const claudeRecMap = new Map(payload.recommendations.claude_gpt.map((r) => [r.accountId, r]));
   const active = payload.accounts.find((a) => a.isActive);
   const lines: string[] = [
-    `当前激活账号：${active ? `${active.name} (${active.plan.toUpperCase()})` : "未设置"}`,
-    `模型组视图：${focusGroup === "gemini" ? "Gemini 系列" : "Claude / GPT 系列"}`,
+    `当前激活账号：${active ? `${active.name} (${serverPlanLabel(active.plan)})` : "未设置"}`,
+    `模型组视图：${focusGroup === "gemini" ? "合并视图（Gemini 主导，含可用 Claude / GPT）" : "Claude / GPT 系列"}`,
     "",
     "各账号实时额度：",
   ];
@@ -251,7 +415,26 @@ function buildTextSummary(state: QuotaBoardState, focusGroup: ModelGroupKey = "g
           : r.status === "weekly_exhausted"
             ? "周限已满"
             : "已停用";
-    lines.push(`- ${mark}${acc.name} (${acc.plan.toUpperCase()} · ${statusTag})：${r.reason}`);
+    const groupPrefix = focusGroup === "gemini" ? "Gemini " : "Claude / GPT ";
+    const hasClaude =
+      acc.groups.claude_gpt.fiveHour.effectivePct !== null ||
+      acc.groups.claude_gpt.weekly.effectivePct !== null;
+    const claudeExtra =
+      focusGroup === "gemini" && hasClaude
+        ? ` | Claude / GPT ${claudeRecMap.get(acc.id)?.reason || ""}`
+        : "";
+    const modelsExtra =
+      acc.plan === "promo" && acc.availableModels.length > 0
+        ? ` [仅限: ${acc.availableModels.join(", ")}]`
+        : "";
+    const chTag = serverChannelLabel(acc.channel) || acc.tierBadgeNote;
+    const chExtra = chTag ? ` · ${chTag}` : "";
+    lines.push(
+      `- ${mark}${acc.name} (${serverPlanLabel(acc.plan)}${chExtra} · ${statusTag})${modelsExtra}：${groupPrefix}${r.reason}${claudeExtra}`,
+    );
+    if (acc.channelGuess) {
+      lines.push(`  识别推断：${acc.channelGuess}`);
+    }
   }
 
   const best = recs.find((r) => r.status === "ready");
@@ -527,7 +710,11 @@ function createServer(): McpServer {
         id: z.string().optional(),
         name: z.string().describe("账号显示名称，如：主力号A"),
         label: z.string().optional().describe("脱敏副标题，如：gmail前缀或用途"),
-        plan: z.enum(["ultra", "pro", "plus", "free"]).optional(),
+        plan: z.enum(["ultra", "pro", "plus", "promo", "free"]).optional(),
+        channel: z
+          .enum(["auto", "official_paid", "jio_promo", "student", "family", "enterprise", "trial_free", "other"])
+          .optional()
+          .describe("可选：人工标记来源渠道（auto 为自动推断）"),
         enabled: z.boolean().optional(),
         notes: z.string().optional(),
       },
@@ -541,7 +728,13 @@ function createServer(): McpServer {
       if (existing) {
         existing.name = args.name.trim();
         if (typeof args.label === "string") existing.label = args.label.trim();
-        if (args.plan) existing.plan = args.plan;
+        if (args.plan && args.plan !== existing.plan) {
+          existing.plan = args.plan;
+          existing.planManualOverride = true;
+        }
+        if (args.channel) {
+          existing.channel = args.channel;
+        }
         if (typeof args.enabled === "boolean") existing.enabled = args.enabled;
         if (typeof args.notes === "string") existing.notes = args.notes.trim();
         existing.updatedAt = new Date().toISOString();
@@ -553,6 +746,7 @@ function createServer(): McpServer {
           plan: args.plan as PlanTier | undefined,
           notes: args.notes,
         });
+        if (args.channel) created.channel = args.channel;
         if (typeof args.enabled === "boolean") created.enabled = args.enabled;
         state.accounts.push(created);
       }
@@ -602,6 +796,67 @@ function createServer(): McpServer {
         structuredContent: {
           ...buildBoardPayload(state),
           bridgeRepairMessage: res.message,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "repair_archive_patch",
+    {
+      title: "重装左侧归档按钮隐藏补丁",
+      description:
+        "当 Antigravity 客户端升级覆盖 app.asar 后，自动重装隐藏左侧任务栏悬停归档按钮的防误触补丁。",
+      inputSchema: {},
+    },
+    async () => {
+      const res = toggleArchivePatch("enable");
+      const state = loadState();
+      return {
+        isError: !res.ok,
+        content: [{ type: "text", text: res.message }],
+        structuredContent: buildBoardPayload(state),
+      };
+    },
+  );
+
+  server.registerTool(
+    "app_repair_archive_patch",
+    {
+      description: "UI 一键开启左侧归档按钮隐藏补丁",
+      inputSchema: {},
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async () => {
+      const res = toggleArchivePatch("enable");
+      const state = loadState();
+      return {
+        isError: !res.ok,
+        content: [{ type: "text", text: res.message }],
+        structuredContent: {
+          ...buildBoardPayload(state),
+          archiveRepairMessage: res.message,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "app_toggle_archive_patch",
+    {
+      description: "UI 开关左侧归档防误触补丁（enable 隐藏 / disable 恢复显示）",
+      inputSchema: { action: z.enum(["enable", "disable"]) },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async ({ action }) => {
+      const res = toggleArchivePatch(action);
+      const state = loadState();
+      return {
+        isError: !res.ok,
+        content: [{ type: "text", text: res.message }],
+        structuredContent: {
+          ...buildBoardPayload(state),
+          archiveRepairMessage: res.message,
         },
       };
     },
@@ -664,7 +919,11 @@ function createServer(): McpServer {
         id: z.string().optional(),
         name: z.string(),
         label: z.string().optional(),
-        plan: z.enum(["ultra", "pro", "plus", "free"]),
+        plan: z.enum(["ultra", "pro", "plus", "promo", "free"]),
+        channel: z
+          .enum(["auto", "official_paid", "jio_promo", "student", "family", "enterprise", "trial_free", "other"])
+          .optional(),
+        resetAutoPlan: z.boolean().optional(),
         enabled: z.boolean().optional(),
         notes: z.string().optional(),
       },
@@ -676,10 +935,24 @@ function createServer(): McpServer {
       if (existing) {
         existing.name = args.name.trim() || existing.name;
         existing.label = (args.label ?? existing.label).trim();
-        existing.plan = args.plan;
+        if (args.resetAutoPlan) {
+          existing.planManualOverride = false;
+        } else if (args.plan !== existing.plan) {
+          existing.plan = args.plan;
+          existing.planManualOverride = true;
+        }
+        if (args.channel) {
+          existing.channel = args.channel;
+        }
         if (typeof args.enabled === "boolean") existing.enabled = args.enabled;
         existing.notes = (args.notes ?? existing.notes).trim();
         existing.updatedAt = new Date().toISOString();
+        saveState(state);
+        const reloaded = loadState();
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: buildBoardPayload(reloaded),
+        };
       } else {
         const created = createAccountRecord({
           name: args.name.trim() || `谷歌账号 ${state.accounts.length + 1}`,
@@ -687,6 +960,7 @@ function createServer(): McpServer {
           plan: args.plan,
           notes: args.notes,
         });
+        if (args.channel) created.channel = args.channel;
         if (typeof args.enabled === "boolean") created.enabled = args.enabled;
         state.accounts.push(created);
       }

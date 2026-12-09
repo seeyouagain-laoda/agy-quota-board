@@ -2,8 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
-/** 支持的订阅档位 */
-export type PlanTier = "ultra" | "pro" | "plus" | "free";
+/** 支持的订阅档位（promo 表示模型受限的优惠/试用账号） */
+export type PlanTier = "ultra" | "pro" | "plus" | "promo" | "free";
+
+/** 账号来源渠道标记（auto 表示根据接口特征自动推断） */
+export type AccountChannel =
+  | "auto"
+  | "official_paid"
+  | "jio_promo"
+  | "student"
+  | "family"
+  | "enterprise"
+  | "trial_free"
+  | "other";
 
 /** 模型配额组：Antigravity 将 Gemini 与 Claude/GPT 分组独立计量 */
 export type ModelGroupKey = "gemini" | "claude_gpt";
@@ -41,6 +52,20 @@ export interface AccountRecord {
   /** 最近一次从美化插件快照同步的时间 */
   lastPrismSyncAt?: string;
   plan: PlanTier;
+  /** 手工或自动来源渠道标签 */
+  channel?: AccountChannel;
+  /** 根据接口特征自动推断的性质与疑似渠道 */
+  channelGuess?: string;
+  /** 简短识别标签（如 "受限优惠"、"完整Pro"） */
+  tierBadgeNote?: string;
+  /** 自动识别依据明细 */
+  detectReasons?: string[];
+  /** 最近识别的官方 userTier.id */
+  prismUserTierId?: string;
+  /** 由美化插件快照自动识别的可用模型列表 */
+  availableModels?: string[];
+  /** 用户是否在面板中手工固定过套餐档位（true 时不自动覆写） */
+  planManualOverride?: boolean;
   enabled: boolean;
   /** 任务分配备注，例如"适合重型重构" */
   notes: string;
@@ -228,18 +253,208 @@ interface PrismWindowSnap {
 interface PrismGroupSnap {
   id?: string;
   name?: string;
+  description?: string;
   windows?: {
     "5h"?: PrismWindowSnap;
     weekly?: PrismWindowSnap;
   };
 }
 
+/**
+ * 从美化插件快照的分组描述中解析该账号实际可用的模型列表。
+ */
+export function extractModelsFromPrismGroups(groups: PrismGroupSnap[]): string[] {
+  const models: string[] = [];
+  const seen = new Set<string>();
+  for (const g of groups) {
+    const desc = typeof g.description === "string" ? g.description : "";
+    const match = desc.match(/Models within this group:\s*(.+)$/i);
+    if (match && match[1]) {
+      for (const raw of match[1].split(",")) {
+        const name = raw.trim();
+        if (name && !seen.has(name.toLowerCase())) {
+          seen.add(name.toLowerCase());
+          models.push(name);
+        }
+      }
+    }
+  }
+  return models;
+}
+
+/**
+ * 若账号仅能使用 1~2 个受限模型，不能使用完整模型池，则自动判定为优惠账号。
+ */
+export function isPromoByAvailableModels(models: string[]): boolean {
+  return models.length > 0 && models.length <= 2;
+}
+
+interface PrismUserTierSnap {
+  id?: string;
+  name?: string;
+  preferredName?: string;
+}
+
+interface PrismPlanInfoSnap {
+  planName?: string;
+  teamsTier?: string;
+}
+
 interface PrismAccountSnap {
   accountKey?: string;
   email?: string;
   displayName?: string;
+  userTier?: PrismUserTierSnap | null;
+  planInfo?: PrismPlanInfoSnap | null;
+  modelLabels?: string[];
   updatedAt?: string;
   groups?: PrismGroupSnap[];
+}
+
+export interface AccountClassification {
+  plan: PlanTier;
+  tierBadgeNote: string;
+  channelGuess: string;
+  detectReasons: string[];
+  models: string[];
+  userTierId?: string;
+}
+
+/**
+ * 综合官方订阅字段（userTier / planInfo）、双窗口可用性与模型白名单指纹，
+ * 精细识别账号真实档位与来源性质。
+ */
+export function classifyAccountFromSnap(entry: PrismAccountSnap): AccountClassification {
+  const groups = Array.isArray(entry.groups) ? entry.groups : [];
+  const groupModels = extractModelsFromPrismGroups(groups);
+  const labelModels = Array.isArray(entry.modelLabels)
+    ? entry.modelLabels.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  const models: string[] = [...groupModels];
+  const seen = new Set(models.map((m) => m.toLowerCase()));
+  for (const lm of labelModels) {
+    // 去掉推理等级后缀（如 "Gemini 4 Hydrogen (High)"）以避免同类模型在列表里重复计数
+    const baseName = lm.replace(/\s*\((?:low|medium|high|fast|thinking|max)\)$/i, "").trim();
+    if (baseName && !seen.has(baseName.toLowerCase())) {
+      seen.add(baseName.toLowerCase());
+      models.push(baseName);
+    }
+  }
+
+  const has5h = groups.some((g) => g.windows?.["5h"]?.available === true);
+  const hasWeekly = groups.some((g) => g.windows?.weekly?.available === true);
+  const hasClaudeGroup = groups.some((g) => classifyPrismGroup(g) === "claude_gpt");
+
+  const lowerModels = models.map((m) => m.toLowerCase());
+  const hasNeon = lowerModels.some((m) => m.includes("neon"));
+  const hasCarbon = lowerModels.some((m) => m.includes("carbon"));
+  const hasClaudeModel = lowerModels.some(
+    (m) => m.includes("claude") || m.includes("opus") || m.includes("sonnet"),
+  );
+  const hasClaude = hasClaudeGroup || hasClaudeModel;
+
+  const userTierId = (entry.userTier?.id || "").trim();
+  const userTierName = (entry.userTier?.name || entry.userTier?.preferredName || "").trim();
+  const planName = (entry.planInfo?.planName || "").trim();
+  const teamsTier = (entry.planInfo?.teamsTier || "").trim();
+  const combinedOfficial = `${userTierId} ${userTierName} ${planName}`.toLowerCase();
+
+  const reasons: string[] = [];
+  if (has5h && hasWeekly) {
+    reasons.push("窗口机制：支持 5 小时滚动窗口 + 7 天周额度");
+  } else if (hasWeekly) {
+    reasons.push("窗口机制：仅 7 天周额度（无 5 小时滚动刷新窗口）");
+  } else {
+    reasons.push("窗口机制：暂无完整窗口采样");
+  }
+
+  if (models.length > 0) {
+    const preview = models.slice(0, 4).join("、") + (models.length > 4 ? ` 等 ${models.length} 个` : "");
+    reasons.push(`可用模型（${models.length} 个）：${preview}`);
+  } else {
+    reasons.push("可用模型：暂未从快照解析到具体模型列表");
+  }
+
+  reasons.push(hasClaude ? "第三方池：已解锁 Claude / GPT 配额组" : "第三方池：未开放 Claude / GPT 配额组");
+
+  if (userTierId || planName || teamsTier) {
+    const parts = [
+      userTierId ? `userTier=${userTierId}` : "",
+      planName ? `plan=${planName}` : "",
+      teamsTier ? `teams=${teamsTier}` : "",
+    ].filter(Boolean);
+    reasons.push(`官方字段：${parts.join(" · ")}`);
+  } else {
+    reasons.push("官方字段：当前代理通道未透传账单字段，已采用窗口 + 模型指纹识别");
+  }
+
+  let plan: PlanTier = "pro";
+  let tierBadgeNote = "Pro";
+  let channelGuess = "常规订阅账号";
+
+  const isTeam =
+    /enterprise|business/i.test(`${teamsTier} ${planName}`) ||
+    (/team/i.test(teamsTier) && !/^TEAMS_TIER_(PRO|FREE|PLUS|ULTRA|UNSPECIFIED|NONE)$/i.test(teamsTier));
+
+  if (isTeam) {
+    plan = combinedOfficial.includes("ultra") ? "ultra" : "pro";
+    tierBadgeNote = "团队/企业";
+    channelGuess = "企业 / 团队组织账号（Google Cloud / Gemini Enterprise）";
+  } else if (combinedOfficial.includes("ultra")) {
+    plan = "ultra";
+    tierBadgeNote = "Ultra 旗舰";
+    channelGuess = "官网直购 Google AI Ultra（高倍率池 + 全模型旗舰）";
+  } else if (!has5h && hasWeekly) {
+    if (combinedOfficial.includes("plus")) {
+      plan = "plus";
+      tierBadgeNote = "AI Plus 周限";
+      channelGuess = "Google AI Plus 订阅（在 Antigravity 内按周刷新，与免费同速）";
+    } else {
+      plan = "free";
+      tierBadgeNote = "免费周限";
+      channelGuess = "Google 免费个人账号（无 5h 滚动窗口，仅周重置）";
+    }
+  } else if (
+    (models.length > 0 && models.length <= 2 && !hasClaude) ||
+    (combinedOfficial.includes("trial") && !hasNeon && !hasClaude)
+  ) {
+    plan = "promo";
+    tierBadgeNote = "优惠/试用受限";
+    channelGuess =
+      "疑似合作优惠或免费试用号（特征吻合 Jio 活动号 / Pro Trial：有 5h 窗，但锁定仅用 1~2 个基础模型）";
+  } else if (models.length >= 3 || hasNeon || hasCarbon || hasClaude || combinedOfficial.includes("pro")) {
+    plan = "pro";
+    if (hasCarbon && hasClaude) {
+      tierBadgeNote = "全模型权限";
+      channelGuess = combinedOfficial.includes("pro")
+        ? "官网直购 Google AI Pro 或付费学生折扣版（官方已确认 Pro 档位，解锁全模型）"
+        : "完整付费权限（含 Carbon 与 Claude 5.5；可能为直购 Pro 高权限池或 Ultra，若属 Ultra 可手动改档）";
+    } else {
+      tierBadgeNote = "正式付费 Pro";
+      channelGuess = "官网直购 Google AI Pro 或付费学生折扣版（完整中高级模型池）";
+    }
+  } else if (combinedOfficial.includes("plus")) {
+    plan = "plus";
+    tierBadgeNote = "AI Plus";
+    channelGuess = "Google AI Plus 订阅";
+  } else if (combinedOfficial.includes("free")) {
+    plan = "free";
+    tierBadgeNote = "免费号";
+    channelGuess = "Google 免费个人账号";
+  }
+
+  reasons.push(
+    "渠道边界：Google 下发协议不含具体购买商（Jio/学生/第三方），具体来源可在编辑窗手工标注",
+  );
+
+  return {
+    plan,
+    tierBadgeNote,
+    channelGuess,
+    detectReasons: reasons,
+    models,
+    userTierId: userTierId || undefined,
+  };
 }
 
 interface PrismSnapshotFile {
@@ -385,6 +600,45 @@ export function syncFromPrismSnapshot(state: QuotaBoardState, explicitDir?: stri
     }
     accountKeyToId.set(accountKey, acc.id);
 
+    // 无论是否为新时间戳样本，均做一次精细指纹识别与可用模型更新
+    if (Array.isArray(entry.groups) && entry.groups.length > 0) {
+      const cls = classifyAccountFromSnap(entry);
+      if (cls.models.length > 0) {
+        const prevModels = acc.availableModels || [];
+        if (
+          prevModels.length !== cls.models.length ||
+          prevModels.some((m, idx) => m !== cls.models[idx])
+        ) {
+          acc.availableModels = cls.models;
+          changed = true;
+        }
+      }
+      if (acc.channelGuess !== cls.channelGuess) {
+        acc.channelGuess = cls.channelGuess;
+        changed = true;
+      }
+      if (acc.tierBadgeNote !== cls.tierBadgeNote) {
+        acc.tierBadgeNote = cls.tierBadgeNote;
+        changed = true;
+      }
+      if (cls.userTierId && acc.prismUserTierId !== cls.userTierId) {
+        acc.prismUserTierId = cls.userTierId;
+        changed = true;
+      }
+      const prevReasons = acc.detectReasons || [];
+      if (
+        prevReasons.length !== cls.detectReasons.length ||
+        prevReasons.some((r, idx) => r !== cls.detectReasons[idx])
+      ) {
+        acc.detectReasons = cls.detectReasons;
+        changed = true;
+      }
+      if (!acc.planManualOverride && acc.plan !== cls.plan) {
+        acc.plan = cls.plan;
+        changed = true;
+      }
+    }
+
     const isNewSample = !acc.lastPrismSyncAt || entryUpdatedAt > acc.lastPrismSyncAt;
     if (isNewSample && Array.isArray(entry.groups) && entry.groups.length > 0) {
       // 防御 Antigravity 刚升级/启动时降级返回全 0 且无 resetAt/weekly 的残缺数据覆盖已有有效水位
@@ -433,7 +687,13 @@ export function syncFromPrismSnapshot(state: QuotaBoardState, explicitDir?: stri
         }
       }
 
-      if (hasAny5h && (acc.plan === "free" || acc.plan === "plus")) {
+      const detectedModels = extractModelsFromPrismGroups(entry.groups);
+      if (
+        !acc.planManualOverride &&
+        hasAny5h &&
+        !isPromoByAvailableModels(detectedModels) &&
+        (acc.plan === "free" || acc.plan === "plus")
+      ) {
         acc.plan = "pro";
         changed = true;
       }
@@ -538,7 +798,7 @@ export function createDefaultState(): QuotaBoardState {
 
 /** 判断套餐是否拥有 5 小时滚动刷新窗口 */
 export function hasFiveHourWindow(plan: PlanTier): boolean {
-  return plan === "pro" || plan === "ultra";
+  return plan === "pro" || plan === "ultra" || plan === "promo";
 }
 
 /** 将原始模型名归类到 Gemini 或 Claude/GPT 配额组 */
