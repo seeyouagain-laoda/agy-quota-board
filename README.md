@@ -49,6 +49,8 @@
   - 实时秒级走字倒计时，系统时间越过 `resetAt` 后自动刷新回满血待用；底部提供 **默认收起** 的「Google Antigravity 账号分类规则与额度说明」折叠面板备查。
 - **左侧栏「归档防误触」可视化开关（Windows 适用）**：
   - 顶部带可视滑块开关（`归档防误触：开 / 关`），点击弹出功能介绍并支持切换：隐藏左侧会话列表悬停时极易误触的「归档」快捷图标，同时完整保留 `...` 三点菜单归档入口。
+- **左侧栏永久保底入口（适配 Antigravity v2.40.0+）**：
+  - Antigravity `v2.40.0+` 将左侧栏原生 `Plugins` 分区挂载在实验开关 `pluginSidebarSection` 下（默认 `false`），可能导致刚启动、切号或折叠后侧边栏找不到「账号额度监控」；配套 `scripts/patch-prism-sidebar-nav.mjs` 可在 `obsidian-prism` 中注入幂等保底入口，**仅在原生入口不可见时自动补出，原生可见时自动去重**。
 - **可选联动美化插件 [`RMvdesi/obsidian-prism`](https://github.com/RMvdesi/obsidian-prism)（强烈建议安装）**：
   - 零额外请求原子导出 `prism_snapshot.json`，切号秒识别建档、读取 `telemetry/history-v1/` 今日净新 Token 消耗，并在美化插件升级后提供顶部「一键重连美化插件」。
 - **轻量极简界面 + 对话式调度**：
@@ -122,6 +124,13 @@ Google Antigravity 本身不单独售卖，其配额直接绑定 **Google AI / G
 - **实现原理**：在安全备份原版 `app.asar` 后，解包并在 `dist/preload.js` 注入轻量样式函数 `installHideSidebarArchiveButton()`，向渲染页面插入 CSS `[data-testid="conversation-archive-button"]{display:none!important;}`，从而只隐藏悬停快捷图标；对话右侧 **`...` 三点菜单中的归档功能完整保留**。
 - **可逆与热备切换**：支持通过顶部开关弹窗或脚本 `-Action enable` / `disable` 一键开启/卸载恢复；当客户端正运行占用 `app.asar` 时自动在后台预编译 `app.asar.staged`，用户退出客户端后双击 `应用待生效的归档切换.bat` 即可秒级应用。
 
+### 6. Antigravity v2.40.0+ 左侧栏「账号额度监控」入口防丢失原理 (`scripts/patch-prism-sidebar-nav.mjs`)
+- **为什么新版客户端有时找不到入口**：从 Antigravity `v2.40.0` 起，左侧边栏的独立 `Plugins` 区块（`data-testid="plugins-section"`）改为受前端特性开关 `pluginSidebarSection` 门控，且客户端兜底默认值为 `false`（依赖服务端/实验开关 `enable-plugin-sidebar-section` 下发开启）。一旦该开关未开启、MCP 握手尚在冷启动、或误触折叠/隐藏了插件区，左侧栏中的 `账号额度监控` 按钮就会整块消失。
+- **解决原理（零修改客户端核心包 / 零绕过开关）**：
+  1. 在 `obsidian-prism` 的工作台增强模块（`host-workbench-enhancer.js`）中注入轻量函数 `syncQuotaBoardNav()`；
+  2. 每次同步时检测原生 `[data-testid="plugin-sidebar-mcp-app-item"]` 是否真实可见：**若原生入口不可见或不存在**，自动在 `[data-testid="sidebar-navigation-items"]` 补出外观与主题一致的 **`账号额度监控`** 入口（支持窄栏折叠图标模式及多语言）；**若原生入口正常显示**，自动移除自身，绝不重复渲染；
+  3. 点击该按钮时直接调用 `window.history.pushState` 跳转至 Antigravity 原生全局插件视图路由 `/view/mcp-app%2Fagy-quota-board_quota%2Fopen_quota_board`，触发客户端内部路由器无刷新打开完整看板（注：也可随时通过对话直接让 AI 调用 `open_quota_board` 或在无工作区会话的右侧辅助面板 `+ -> Plugins` 中打开）。
+
 ---
 
 ## 快速安装
@@ -159,9 +168,14 @@ Google Antigravity 本身不单独售卖，其配额直接绑定 **Google AI / G
 5. **（可选 / Windows）启用左侧栏「归档防误触」开关**：
    - 将 `scripts/patch-hide-archive.ps1` 复制到 `%LOCALAPPDATA%\Programs\Antigravity-Hans\patch-hide-archive.ps1`，即可在看板左上角直接点击 **「归档防误触」** 滑块开关按需开启或关闭。
 
----
+6. **（可选）修复 Antigravity v2.40.0+ 左侧边栏找不到「账号额度监控」入口**：
+   - 若升级 Antigravity 或美化插件后左侧栏入口消失，只需运行一次保底注入脚本（幂等、自动备份，随后运行 `node inject.js` 热注入或重启 Antigravity 生效）：
+     ```bash
+     node scripts/patch-prism-sidebar-nav.mjs
+     node ~/.gemini/config/plugins/obsidian-prism/inject.js
+     ```
 
-## 目录结构
+---
 
 ```text
 agy-quota-board/
@@ -174,7 +188,8 @@ agy-quota-board/
 │   ├── logo.svg                       # 插件图标
 │   └── screenshots/                   # 脱敏项目展示截图
 ├── scripts/
-│   └── patch-hide-archive.ps1         # Windows 左侧栏悬停归档防误触补丁开关脚本
+│   ├── patch-hide-archive.ps1         # Windows 左侧栏悬停归档防误触补丁开关脚本
+│   └── patch-prism-sidebar-nav.mjs    # Antigravity v2.40.0+ 左侧栏保底入口幂等注入脚本
 ├── skills/
 │   └── quota-advisor/
 │       └── SKILL.md                   # Agent 调度技能指引
