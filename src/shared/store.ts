@@ -152,9 +152,14 @@ export interface TodayTokenSummary {
   sessions: number;
 }
 
+const todayTokenFileCache = new Map<
+  string,
+  { mtimeMs: number; size: number; activeMs: number | null; totalTokens: number; effectiveTokens: number }
+>();
+
 /**
  * 读取 obsidian-prism 本地落盘的 telemetry/history-v1/<prismIdentity>/，
- * 汇总该账号今日活跃会话的真实 Token 消耗（仅读磁盘，零额外开销）。
+ * 汇总该账号今日活跃会话的真实 Token 消耗（仅读磁盘，带 mtime+size 缓存，零额外开销）。
  */
 export function readAccountTodayTokens(prismIdentity?: string): TodayTokenSummary {
   const empty: TodayTokenSummary = { totalTokens: 0, effectiveTokens: 0, sessions: 0 };
@@ -193,39 +198,58 @@ export function readAccountTodayTokens(prismIdentity?: string): TodayTokenSummar
         const stat = fs.statSync(fullPath);
         if (stat.mtimeMs < todayMs) continue;
 
-        const data = JSON.parse(fs.readFileSync(fullPath, "utf-8")) as {
-          savedAt?: string;
-          metrics?: {
-            lastActiveAt?: string;
-            tokens?: {
-              totalTokens?: number;
-              uncachedTokens?: number;
-              outputTokens?: number;
-            };
-            counts?: {
-              input?: number;
-              output?: number;
-              cacheRead?: number;
+        const cached = todayTokenFileCache.get(fullPath);
+        let activeMs: number | null;
+        let tTotal: number;
+        let tEffective: number;
+
+        if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+          activeMs = cached.activeMs;
+          tTotal = cached.totalTokens;
+          tEffective = cached.effectiveTokens;
+        } else {
+          const data = JSON.parse(fs.readFileSync(fullPath, "utf-8")) as {
+            savedAt?: string;
+            metrics?: {
+              lastActiveAt?: string;
+              tokens?: {
+                totalTokens?: number;
+                uncachedTokens?: number;
+                outputTokens?: number;
+              };
+              counts?: {
+                input?: number;
+                output?: number;
+                cacheRead?: number;
+              };
             };
           };
-        };
 
-        const activeIso = data.metrics?.lastActiveAt || data.savedAt;
-        if (activeIso) {
-          const activeMs = Date.parse(activeIso);
-          if (Number.isFinite(activeMs) && activeMs < todayMs) continue;
+          const activeIso = data.metrics?.lastActiveAt || data.savedAt;
+          const parsedActive = activeIso ? Date.parse(activeIso) : Number.NaN;
+          activeMs = Number.isFinite(parsedActive) ? parsedActive : null;
+
+          const tok = data.metrics?.tokens;
+          const cnt = data.metrics?.counts;
+          tTotal =
+            typeof tok?.totalTokens === "number"
+              ? tok.totalTokens
+              : (cnt?.input || 0) + (cnt?.output || 0) + (cnt?.cacheRead || 0);
+          tEffective =
+            typeof tok?.uncachedTokens === "number" || typeof tok?.outputTokens === "number"
+              ? (tok?.uncachedTokens || 0) + (tok?.outputTokens || 0)
+              : (cnt?.input || 0) + (cnt?.output || 0);
+
+          todayTokenFileCache.set(fullPath, {
+            mtimeMs: stat.mtimeMs,
+            size: stat.size,
+            activeMs,
+            totalTokens: tTotal,
+            effectiveTokens: tEffective,
+          });
         }
 
-        const tok = data.metrics?.tokens;
-        const cnt = data.metrics?.counts;
-        const tTotal =
-          typeof tok?.totalTokens === "number"
-            ? tok.totalTokens
-            : (cnt?.input || 0) + (cnt?.output || 0) + (cnt?.cacheRead || 0);
-        const tEffective =
-          typeof tok?.uncachedTokens === "number" || typeof tok?.outputTokens === "number"
-            ? (tok?.uncachedTokens || 0) + (tok?.outputTokens || 0)
-            : (cnt?.input || 0) + (cnt?.output || 0);
+        if (activeMs !== null && activeMs < todayMs) continue;
 
         if (tTotal > 0 || tEffective > 0) {
           totalTokens += tTotal;
@@ -330,11 +354,14 @@ export function classifyAccountFromSnap(entry: PrismAccountSnap): AccountClassif
   const labelModels = Array.isArray(entry.modelLabels)
     ? entry.modelLabels.map((s) => String(s || "").trim()).filter(Boolean)
     : [];
-  const models: string[] = [...groupModels];
-  const seen = new Set(models.map((m) => m.toLowerCase()));
-  for (const lm of labelModels) {
-    // 去掉推理等级后缀（如 "Gemini 4 Hydrogen (High)"）以避免同类模型在列表里重复计数
-    const baseName = lm.replace(/\s*\((?:low|medium|high|fast|thinking|max)\)$/i, "").trim();
+  // cascadeModelConfigData.clientModelConfigs 常包含未解锁的「Paid Pro」引导展示模型；
+  // 只要配额组 description 已给出真实开放池模型，必须严格以其为准，避免优惠受限号被误判为正式 Pro。
+  const rawModels = groupModels.length > 0 ? groupModels : labelModels;
+  const models: string[] = [];
+  const seen = new Set<string>();
+  for (const rm of rawModels) {
+    // 去掉推理等级后缀（含 XHigh）以避免同一模型重复计数
+    const baseName = rm.replace(/\s*\((?:low|medium|high|xhigh|fast|thinking|max)\)$/i, "").trim();
     if (baseName && !seen.has(baseName.toLowerCase())) {
       seen.add(baseName.toLowerCase());
       models.push(baseName);
@@ -351,7 +378,8 @@ export function classifyAccountFromSnap(entry: PrismAccountSnap): AccountClassif
   const hasClaudeModel = lowerModels.some(
     (m) => m.includes("claude") || m.includes("opus") || m.includes("sonnet"),
   );
-  const hasClaude = hasClaudeGroup || hasClaudeModel;
+  // 若已采样到配额组列表，第三方池是否解锁以是否存在 claude_gpt 配额组为准
+  const hasClaude = groups.length > 0 ? hasClaudeGroup : hasClaudeModel;
 
   const userTierId = (entry.userTier?.id || "").trim();
   const userTierName = (entry.userTier?.name || entry.userTier?.preferredName || "").trim();
@@ -916,9 +944,6 @@ export function loadState(explicitDir?: string): QuotaBoardState {
     };
     if (!state.accounts.some((a) => a.id === state.activeAccountId)) {
       state.activeAccountId = state.accounts[0].id;
-    }
-    if (state.events.length > 0) {
-      state.events = [];
     }
     const synced = syncFromPrismSnapshot(state, explicitDir);
     const expiredRefreshed = refreshExpiredWindows(state);

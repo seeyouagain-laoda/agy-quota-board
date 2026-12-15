@@ -141,11 +141,13 @@ Google Antigravity 本身不单独售卖，其配额直接绑定 **Google AI / G
 
 ### 安装步骤
 
-1. 克隆仓库到本地并安装依赖、构建产物：
+1. 克隆仓库到本地并安装依赖、运行自检与构建：
    ```bash
    git clone https://github.com/seeyouagain-laoda/agy-quota-board.git
    cd agy-quota-board
    npm install
+   npm run typecheck
+   npm test
    npm run build
    ```
 
@@ -193,9 +195,13 @@ agy-quota-board/
 ├── skills/
 │   └── quota-advisor/
 │       └── SKILL.md                   # Agent 调度技能指引
+├── test/
+│   └── store.test.ts                  # 核心分类、窗口刷新、快照防污染与补丁单元测试
 └── src/
-    ├── shared/store.ts                # 状态持久化、窗口计算、三层账号分类引擎、Prism 快照同步与 Token 汇总
-    ├── server/index.ts                # MCP Server、Tool/Resource 注册、自愈桥接与归档开关逻辑
+    ├── shared/
+    │   ├── store.ts                   # 状态持久化、窗口计算、三层账号分类引擎、Prism 快照同步与 Token 汇总
+    │   └── prism-nav-patch.ts         # 美化插件左侧边栏保底入口检查与自愈实现
+    ├── server/index.ts                # MCP Server、Tool/Resource 注册、双项自愈桥接与归档开关逻辑
     └── ui/
         ├── index.html                 # 看板 HTML/CSS 模板（横向双组、亮暗主题与科普折叠面板）
         └── main.ts                    # MCP App 客户端交互、开关弹窗、诊断明细与秒级倒计时

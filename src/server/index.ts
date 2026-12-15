@@ -28,6 +28,7 @@ import {
   resolvePrismSnapshotPath,
   saveState,
 } from "../shared/store.js";
+import { ensurePrismSidebarNav } from "../shared/prism-nav-patch.js";
 
 const APP_URI = "ui://quota-board/app.html";
 
@@ -177,7 +178,7 @@ function resolvePrismStorePath(): string {
   );
 }
 
-/** 只读检测美化插件与桥接补丁状态，便于在插件升级后提醒用户 */
+/** 只读检测美化插件与桥接补丁（含快照导出与左侧栏保底入口）状态，便于在插件升级后提醒用户 */
 function checkPrismBridgeStatus(): PrismBridgeStatus {
   const storePath = resolvePrismStorePath();
   if (!fs.existsSync(storePath)) {
@@ -190,6 +191,10 @@ function checkPrismBridgeStatus(): PrismBridgeStatus {
     }
   } catch {
     return "waiting_snapshot";
+  }
+  const navCheck = ensurePrismSidebarNav({ checkOnly: true });
+  if (navCheck.ok && !navCheck.installed) {
+    return "patch_missing";
   }
   return fs.existsSync(resolvePrismSnapshotPath()) ? "connected" : "waiting_snapshot";
 }
@@ -259,7 +264,7 @@ function exportQuotaSnapshotForBoard(user, quota, identity, at) {
 `;
 
 /**
- * 在 obsidian-prism 升级覆盖后，安全重装快照导出桥接代码。
+ * 在 obsidian-prism 升级覆盖后，安全重装快照导出桥接与左侧栏保底入口代码。
  */
 function repairPrismBridge(): { ok: boolean; message: string } {
   const storePath = resolvePrismStorePath();
@@ -267,8 +272,17 @@ function repairPrismBridge(): { ok: boolean; message: string } {
     return { ok: false, message: "未找到 obsidian-prism 的 store.mjs，请确认已安装美化插件。" };
   }
   const orig = fs.readFileSync(storePath, "utf-8");
+  const navRes = ensurePrismSidebarNav({ checkOnly: false });
+  const navMsg = navRes.updatedFiles && navRes.updatedFiles > 0 ? `；${navRes.message}` : "";
+
   if (orig.includes("exportQuotaSnapshotForBoard")) {
-    return { ok: true, message: "美化插件桥接补丁已存在，无需重复安装。" };
+    if (navRes.updatedFiles && navRes.updatedFiles > 0) {
+      return {
+        ok: true,
+        message: `快照桥接已存在，已补全左侧栏保底入口（更新 ${navRes.updatedFiles} 个文件）。重启一次 Antigravity 即可生效。`,
+      };
+    }
+    return { ok: true, message: "美化插件桥接与侧边栏保底入口均已就绪，无需重复安装。" };
   }
 
   // 在最后一条静态 import 之后插入独立 helper（自带不冲突的 _agy* 别名）
@@ -305,7 +319,7 @@ function repairPrismBridge(): { ok: boolean; message: string } {
   fs.writeFileSync(storePath, next, "utf-8");
   return {
     ok: true,
-    message: `已成功为美化插件重连快照桥接（匹配 ${hits} 处出口）。重启一次 Antigravity 即可生效。`,
+    message: `已成功为美化插件重连快照桥接（匹配 ${hits} 处出口）${navMsg}。重启一次 Antigravity 即可生效。`,
   };
 }
 

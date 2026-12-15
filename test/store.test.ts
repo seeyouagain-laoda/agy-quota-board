@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  classifyAccountFromSnap,
+  createDefaultState,
+  evaluateWindow,
+  loadState,
+  recommendAccounts,
+  syncFromPrismSnapshot,
+} from "../src/shared/store.ts";
+import { ensurePrismSidebarNav } from "../src/shared/prism-nav-patch.ts";
+
+test("classifyAccountFromSnap 不会受未解锁引导 modelLabels 污染而误判优惠号", () => {
+  const res = classifyAccountFromSnap({
+    userTier: { id: "g1-pro-tier", name: "Google AI Pro · Trial" },
+    planInfo: { planName: "Pro", teamsTier: "TEAMS_TIER_PRO" },
+    // 即使客户端 UI 列出了付费升级引导模型，只要配额池仅含 Gemini 4 Hydrogen 且无 3p 组，必须识别为 promo
+    modelLabels: [
+      "Gemini 4 Hydrogen (High)",
+      "Gemini 4 Hydrogen (XHigh)",
+      "Gemini 4 Carbon",
+      "Gemini 4 Neon",
+      "Claude Opus 5.5",
+      "Claude Sonnet 5.5",
+    ],
+    groups: [
+      {
+        id: "gemini",
+        name: "Gemini Models",
+        description: "Models within this group: Gemini 4 Hydrogen",
+        windows: {
+          "5h": { available: true, remaining: 0.9, resetAt: "2026-12-20T10:00:00.000Z" },
+          weekly: { available: true, remaining: 0.8, resetAt: "2026-12-25T10:00:00.000Z" },
+        },
+      },
+    ],
+  });
+
+  assert.equal(res.plan, "promo");
+  assert.deepEqual(res.models, ["Gemini 4 Hydrogen"]);
+  assert.ok(res.detectReasons.some((r) => r.includes("未开放 Claude / GPT 配额组")));
+});
+
+test("classifyAccountFromSnap 准确识别全模型正式 Pro 及 XHigh 去重", () => {
+  const res = classifyAccountFromSnap({
+    userTier: { id: "g1-pro-tier", name: "Google AI Pro" },
+    planInfo: { planName: "Pro", teamsTier: "TEAMS_TIER_PRO" },
+    groups: [
+      {
+        id: "gemini",
+        description:
+          "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Gemini 4 Hydrogen (XHigh)",
+        windows: {
+          "5h": { available: true, remaining: 0.86, resetAt: "2026-12-20T10:00:00.000Z" },
+          weekly: { available: true, remaining: 0.75, resetAt: "2026-12-25T10:00:00.000Z" },
+        },
+      },
+      {
+        id: "3p",
+        name: "Claude and GPT models",
+        description: "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+        windows: {
+          "5h": { available: true, remaining: 1 },
+          weekly: { available: true, remaining: 0.9, resetAt: "2026-12-25T10:00:00.000Z" },
+        },
+      },
+    ],
+  });
+
+  assert.equal(res.plan, "pro");
+  assert.equal(res.tierBadgeNote, "全模型权限");
+  assert.ok(!res.models.includes("Gemini 4 Hydrogen (XHigh)"));
+  assert.ok(res.models.includes("Gemini 4 Hydrogen"));
+  assert.ok(res.models.includes("Claude Opus 5.5"));
+});
+
+test("evaluateWindow 在越过 resetAt 后自动刷新为满血 100%", () => {
+  const past = new Date(Date.now() - 60_000).toISOString();
+  const ev = evaluateWindow({
+    remainingPct: 12,
+    resetAt: past,
+    lastCalibratedAt: past,
+    callsSinceCalibration: 5,
+    sessionsSinceCalibration: 2,
+  });
+  assert.equal(ev.effectivePct, 100);
+  assert.equal(ev.resetAt, null);
+  assert.equal(ev.isExpiredRefresh, true);
+  assert.equal(ev.isExhausted, false);
+});
+
+test("syncFromPrismSnapshot 拦截冷启动残缺全 0 样本并支持多号排序推荐", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-board-test-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "prism_snapshot.json"),
+      JSON.stringify({
+        version: 1,
+        currentAccountKey: "k1",
+        updatedAt: "2026-12-15T05:00:00.000Z",
+        accounts: {
+          k1: {
+            accountKey: "k1",
+            email: "demo1@example.com",
+            updatedAt: "2026-12-15T05:00:00.000Z",
+            groups: [
+              {
+                id: "gemini",
+                description: "Models within this group: Gemini 4 Hydrogen",
+                windows: {
+                  "5h": { available: true, remaining: 0.72, resetAt: "2026-12-20T10:00:00.000Z" },
+                  weekly: { available: true, remaining: 0.65, resetAt: "2026-12-25T10:00:00.000Z" },
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    const state = loadState(tmpDir);
+    assert.equal(state.accounts.length, 1);
+    assert.equal(state.accounts[0].plan, "promo");
+    assert.equal(state.accounts[0].groups.gemini.fiveHour.remainingPct, 72);
+
+    // 写入降级全 0 且无 resetAt 的残缺样本，应当被拦截不覆盖 72%
+    fs.writeFileSync(
+      path.join(tmpDir, "prism_snapshot.json"),
+      JSON.stringify({
+        version: 1,
+        currentAccountKey: "k1",
+        updatedAt: "2026-12-15T05:05:00.000Z",
+        accounts: {
+          k1: {
+            accountKey: "k1",
+            email: "demo1@example.com",
+            updatedAt: "2026-12-15T05:05:00.000Z",
+            groups: [
+              {
+                id: "gemini",
+                description: "Models within this group: Gemini 4 Hydrogen",
+                windows: {
+                  "5h": { available: true, remaining: 0, resetAt: null },
+                  weekly: { available: true, remaining: 0, resetAt: null },
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    syncFromPrismSnapshot(state, tmpDir);
+    assert.equal(state.accounts[0].groups.gemini.fiveHour.remainingPct, 72);
+
+    const recs = recommendAccounts(state, "gemini", Date.parse("2026-12-15T05:06:00.000Z"));
+    assert.equal(recs[0].status, "ready");
+    assert.equal(recs[0].accountName, "demo1");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("ensurePrismSidebarNav 幂等注入与检查", () => {
+  const tmpPrism = fs.mkdtempSync(path.join(os.tmpdir(), "agy-prism-patch-test-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpPrism, "host-workbench-enhancer.js"),
+      `
+      if (kind === 'chevDown') svg.appendChild(mkN('polyline', {}));
+      else if (kind === 'moreDots') for (const cx of [6, 12, 18]) svg.appendChild(mkN('circle', { cx, cy: 12, r: 1.2, fill: 'currentColor', stroke: 'none' }));
+      return svg;
+      const SIDEBAR_MORE_FB = {
+        sidebarLessLabel: { 'zh-CN': '收起', en: 'Less' },
+      };
+    function syncSidebarOverflowTools() {}
+win.addEventListener('keydown', onWinKeyDown);
+if (isFull || flags.s || flags.r || flags.t || langChanged) syncSidebarOverflowTools();
+win.removeEventListener('keydown', onWinKeyDown);
+qa(doc, '.ag-cs-code-fold-btn,.ag-cs-nav-outline-popover,.ag-cs-nav-outline-trigger,.ag-cs-sb-more-wrap').forEach((n) => n.remove());
+`,
+      "utf-8",
+    );
+
+    const c1 = ensurePrismSidebarNav({ prismDir: tmpPrism, checkOnly: true });
+    assert.equal(c1.ok, true);
+    assert.equal(c1.installed, false);
+
+    const r1 = ensurePrismSidebarNav({ prismDir: tmpPrism });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.installed, true);
+    assert.equal(r1.updatedFiles, 1);
+
+    // 二次执行应当幂等不重复修改
+    const r2 = ensurePrismSidebarNav({ prismDir: tmpPrism });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.updatedFiles, 0);
+  } finally {
+    fs.rmSync(tmpPrism, { recursive: true, force: true });
+  }
+});

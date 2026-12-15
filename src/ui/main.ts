@@ -492,7 +492,14 @@ function render(): void {
 
         <div class="card-footer">
           <span class="footer-sync">同步于 ${formatTimeShort(acc.lastPrismSyncAt)}</span>
-          <button class="btn btn-sm" data-action="edit" data-id="${escapeHtml(acc.id)}">编辑</button>
+          <div style="display:flex;gap:6px;align-items:center;">
+            ${
+              !acc.isActive && payload.bridgeStatus === "prism_not_found"
+                ? `<button class="btn btn-sm" data-action="activate" data-id="${escapeHtml(acc.id)}">设为当前</button>`
+                : ""
+            }
+            <button class="btn btn-sm" data-action="edit" data-id="${escapeHtml(acc.id)}">编辑</button>
+          </div>
         </div>
       </div>`;
     })
@@ -682,6 +689,9 @@ function renderModal(payload: BoardPayload): string {
       ? Math.round((group.weekly.remainingMs / 3600000) * 10) / 10
       : "";
 
+  const fivePctInit = group?.fiveHour.effectivePct ?? "";
+  const weekPctInit = group?.weekly.effectivePct ?? "";
+
   return `
     <div class="modal-backdrop">
       <div class="modal">
@@ -752,18 +762,18 @@ function renderModal(payload: BoardPayload): string {
                  </label>
                  <div class="form-grid-2">
                    <label>5h 剩余 (%)
-                     <input type="number" step="any" name="fiveHourPct" min="0" max="100" value="${group?.fiveHour.effectivePct ?? ""}" />
+                     <input type="number" step="any" name="fiveHourPct" min="0" max="100" value="${fivePctInit}" data-init="${fivePctInit}" />
                    </label>
                    <label>5h 重置剩余 (分)
-                     <input type="number" step="any" name="fiveHourResetMinutes" min="0" max="600" value="${fiveMinLeft}" />
+                     <input type="number" step="any" name="fiveHourResetMinutes" min="0" max="600" value="${fiveMinLeft}" data-init="${fiveMinLeft}" />
                    </label>
                  </div>
                  <div class="form-grid-2">
                    <label>周额度剩余 (%)
-                     <input type="number" step="any" name="weeklyPct" min="0" max="100" value="${group?.weekly.effectivePct ?? ""}" />
+                     <input type="number" step="any" name="weeklyPct" min="0" max="100" value="${weekPctInit}" data-init="${weekPctInit}" />
                    </label>
                    <label>周重置剩余 (小时)
-                     <input type="number" step="any" name="weeklyResetHours" min="0" max="336" value="${weekHoursLeft}" />
+                     <input type="number" step="any" name="weeklyResetHours" min="0" max="336" value="${weekHoursLeft}" data-init="${weekHoursLeft}" />
                    </label>
                  </div>`
               : ""
@@ -834,6 +844,23 @@ function bindEvents(): void {
     render();
   });
 
+  document.querySelectorAll<HTMLButtonElement>("[data-action='activate']").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.id;
+      if (id) void callAppTool("app_switch_account", { accountId: id });
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>(".modal-backdrop").forEach((backdrop) => {
+    backdrop.addEventListener("click", (e) => {
+      if (e.target !== backdrop || archiveToggleBusy) return;
+      showAccountModal = false;
+      showArchiveModal = false;
+      editingAccountId = null;
+      render();
+    });
+  });
+
   document.querySelectorAll<HTMLButtonElement>("[data-action='edit']").forEach((btn) => {
     btn.addEventListener("click", () => {
       editingAccountId = btn.dataset.id || null;
@@ -854,7 +881,10 @@ function bindEvents(): void {
       const group = acc.groups[nextGroup];
       const setInputVal = (name: string, val: string) => {
         const input = form.elements.namedItem(name) as HTMLInputElement | null;
-        if (input) input.value = val;
+        if (input) {
+          input.value = val;
+          input.dataset.init = val;
+        }
       };
       setInputVal("fiveHourPct", group.fiveHour.effectivePct !== null ? String(group.fiveHour.effectivePct) : "");
       setInputVal(
@@ -902,6 +932,7 @@ function bindEvents(): void {
     await callAppTool("app_upsert_account", upsertArgs);
 
     if (targetId) {
+      const formEl = e.currentTarget as HTMLFormElement;
       const selectedGroup = (String(form.get("groupKey") || modalGroup) as ModelGroupKey) || "gemini";
       const calArgs: Record<string, unknown> = {
         accountId: targetId,
@@ -909,8 +940,11 @@ function bindEvents(): void {
       };
       let hasCalibration = false;
       for (const key of ["fiveHourPct", "fiveHourResetMinutes", "weeklyPct", "weeklyResetHours"]) {
+        const inputEl = formEl.elements.namedItem(key) as HTMLInputElement | null;
         const raw = String(form.get(key) || "").trim();
-        if (raw !== "" && Number.isFinite(Number(raw))) {
+        const initRaw = String(inputEl?.dataset.init ?? "").trim();
+        // 仅在用户实际修改了对应数值框时才提交校准，避免改备注/渠道时破坏原始倒计时精度
+        if (raw !== initRaw && raw !== "" && Number.isFinite(Number(raw))) {
           calArgs[key] = Number(raw);
           hasCalibration = true;
         }
@@ -921,6 +955,16 @@ function bindEvents(): void {
     }
   });
 }
+
+// 支持 Esc 键快速关闭弹窗
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && (showAccountModal || showArchiveModal) && !archiveToggleBusy) {
+    showAccountModal = false;
+    showArchiveModal = false;
+    editingAccountId = null;
+    render();
+  }
+});
 
 // 每秒更新本地倒计时显示
 setInterval(() => {

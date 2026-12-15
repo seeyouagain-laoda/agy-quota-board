@@ -5,7 +5,9 @@
   "type": "module",
   "description": "零风控 Google Antigravity 多账号 5 小时/周额度监控台账插件",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.0",
