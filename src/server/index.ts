@@ -334,10 +334,10 @@ function resolveAccount(state: QuotaBoardState, idOrName: string): AccountRecord
 function buildBoardPayload(state: QuotaBoardState) {
   const nowMs = Date.now();
   const accounts = state.accounts.map((acc) => {
-    const gemini5h = evaluateWindow(acc.groups.gemini.fiveHour, nowMs);
-    const geminiWeek = evaluateWindow(acc.groups.gemini.weekly, nowMs);
-    const claude5h = evaluateWindow(acc.groups.claude_gpt.fiveHour, nowMs);
-    const claudeWeek = evaluateWindow(acc.groups.claude_gpt.weekly, nowMs);
+    const gemini5h = evaluateWindow(acc.groups.gemini.fiveHour, nowMs, "5h");
+    const geminiWeek = evaluateWindow(acc.groups.gemini.weekly, nowMs, "weekly");
+    const claude5h = evaluateWindow(acc.groups.claude_gpt.fiveHour, nowMs, "5h");
+    const claudeWeek = evaluateWindow(acc.groups.claude_gpt.weekly, nowMs, "weekly");
 
     return {
       id: acc.id,

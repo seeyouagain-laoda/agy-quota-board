@@ -176,7 +176,14 @@
     .toolbar {
       display: flex;
       align-items: center;
-      gap: 8px;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .btn-chip-active {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border-color: rgba(59, 130, 246, 0.45);
     }
 
     .btn {
@@ -225,13 +232,28 @@
       border: 1px solid var(--border-color);
       font-size: 12px;
       display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .rec-banner-main {
+      display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 3px;
+      min-width: 0;
+      flex: 1;
     }
 
     .rec-sub {
       font-size: 11px;
       color: var(--text-secondary);
+    }
+
+    .rec-kpi {
+      font-size: 11px;
+      color: var(--text-tertiary);
     }
 
     .rec-ok {
@@ -534,8 +556,39 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 6px;
       font-size: 11px;
       color: var(--text-secondary);
+    }
+
+    .quota-meta-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .reset-clock {
+      color: var(--text-tertiary);
+      font-size: 10px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .forecast-warn {
+      color: var(--warn);
+      font-size: 10px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .forecast-ok {
+      color: var(--good);
+      font-size: 10px;
+      font-weight: 500;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .countdown {

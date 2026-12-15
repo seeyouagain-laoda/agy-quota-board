@@ -117,8 +117,8 @@ export interface QuotaBoardState {
   >;
 }
 
-const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+export const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_EVENTS = 150;
 const MAX_SESSION_TRACKERS = 60;
 
@@ -840,11 +840,12 @@ export function classifyModelGroup(modelName?: string): ModelGroupKey {
 
 /**
  * 归一化窗口状态：若当前时间已超过 resetAt，则说明该窗口已刷新，
- * 自动清理过期的低水位标记，返回计算后的实时视图数据。
+ * 自动清理过期的低水位标记，返回计算后的实时视图数据与线性消耗续航预测。
  */
 export function evaluateWindow(
   win: QuotaWindow,
   nowMs: number = Date.now(),
+  windowKind: "5h" | "weekly" = "5h",
 ): {
   effectivePct: number | null;
   resetAt: string | null;
@@ -854,6 +855,9 @@ export function evaluateWindow(
   callsSinceCalibration: number;
   sessionsSinceCalibration: number;
   lastCalibratedAt: string | null;
+  burnRatePctPerHour: number | null;
+  etaExhaustMs: number | null;
+  willExhaustBeforeReset: boolean;
 } {
   const resetMs = win.resetAt ? Date.parse(win.resetAt) : Number.NaN;
   const hasValidReset = Number.isFinite(resetMs);
@@ -869,11 +873,39 @@ export function evaluateWindow(
       callsSinceCalibration: 0,
       sessionsSinceCalibration: 0,
       lastCalibratedAt: win.lastCalibratedAt,
+      burnRatePctPerHour: null,
+      etaExhaustMs: null,
+      willExhaustBeforeReset: false,
     };
   }
 
   const remainingMs = hasValidReset ? Math.max(0, resetMs - nowMs) : 0;
   const isExhausted = win.remainingPct !== null && win.remainingPct <= 0;
+
+  let burnRatePctPerHour: number | null = null;
+  let etaExhaustMs: number | null = null;
+  let willExhaustBeforeReset = false;
+
+  const totalWindowMs = windowKind === "weekly" ? SEVEN_DAYS_MS : FIVE_HOURS_MS;
+  if (
+    hasValidReset &&
+    remainingMs > 0 &&
+    win.remainingPct !== null &&
+    win.remainingPct > 0 &&
+    win.remainingPct < 100
+  ) {
+    const elapsedMs = Math.max(0, totalWindowMs - remainingMs);
+    const usedPct = 100 - win.remainingPct;
+    // 至少开窗 5 分钟后再计算速率，防止刚开窗前几分钟小波动放大成误报
+    if (elapsedMs >= 5 * 60 * 1000 && usedPct > 0) {
+      const rate = usedPct / (elapsedMs / 3600000);
+      if (Number.isFinite(rate) && rate > 0.01) {
+        burnRatePctPerHour = Math.round(rate * 10) / 10;
+        etaExhaustMs = Math.round((win.remainingPct / rate) * 3600000);
+        willExhaustBeforeReset = etaExhaustMs < remainingMs * 0.9;
+      }
+    }
+  }
 
   return {
     effectivePct: win.remainingPct,
@@ -884,6 +916,9 @@ export function evaluateWindow(
     callsSinceCalibration: win.callsSinceCalibration,
     sessionsSinceCalibration: win.sessionsSinceCalibration,
     lastCalibratedAt: win.lastCalibratedAt,
+    burnRatePctPerHour,
+    etaExhaustMs,
+    willExhaustBeforeReset,
   };
 }
 
@@ -1076,8 +1111,8 @@ export function recommendAccounts(
 
   for (const acc of state.accounts) {
     const group = acc.groups[groupKey];
-    const five = evaluateWindow(group.fiveHour, nowMs);
-    const week = evaluateWindow(group.weekly, nowMs);
+    const five = evaluateWindow(group.fiveHour, nowMs, "5h");
+    const week = evaluateWindow(group.weekly, nowMs, "weekly");
     const supports5h = hasFiveHourWindow(acc.plan);
 
     if (!acc.enabled) {
@@ -1144,12 +1179,23 @@ export function recommendAccounts(
     if (weekPct < 20) {
       score -= 15;
     }
+    if (supports5h && five.willExhaustBeforeReset && fivePct < 60) {
+      // 按当前燃速撑不到 5h 刷新，略作降权以便把新长任务导流给余量充裕号
+      score -= 6;
+    }
+    if (week.willExhaustBeforeReset && weekPct < 50) {
+      score -= 8;
+    }
 
     const parts: string[] = [];
     if (supports5h) {
       const pctText = five.effectivePct !== null ? `${five.effectivePct}%` : "未校准";
       const resetText = five.resetAt ? `${formatDurationZh(five.remainingMs)}后刷新` : "待激活(满血)";
-      parts.push(`5h: ${pctText}（${resetText}）`);
+      const etaNote =
+        five.willExhaustBeforeReset && five.etaExhaustMs !== null
+          ? `·预计${formatDurationZh(five.etaExhaustMs)}耗尽`
+          : "";
+      parts.push(`5h: ${pctText}（${resetText}${etaNote}）`);
     }
     const weekPctText = week.effectivePct !== null ? `${week.effectivePct}%` : "未校准";
     const weekResetText = week.resetAt ? `${formatDurationZh(week.remainingMs)}后重置` : "未计时";

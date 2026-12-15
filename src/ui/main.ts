@@ -24,6 +24,9 @@ interface EvaluatedWindow {
   remainingMs: number;
   isExpiredRefresh: boolean;
   isExhausted: boolean;
+  burnRatePctPerHour?: number | null;
+  etaExhaustMs?: number | null;
+  willExhaustBeforeReset?: boolean;
 }
 
 interface TodayTokenSummary {
@@ -92,6 +95,8 @@ let showAccountModal = false;
 let showArchiveModal = false;
 let archiveToggleBusy = false;
 let guideExpanded = false;
+let sortMode: "default" | "recommended" = "default";
+let onlyReady = false;
 let statusMessage = "";
 let statusIsError = false;
 
@@ -150,6 +155,34 @@ function formatTimeShort(iso: string | null | undefined): string {
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
+}
+
+function formatResetClock(resetAt: string | null): string {
+  if (!resetAt) return "";
+  const d = new Date(resetAt);
+  if (Number.isNaN(d.getTime()) || d.getTime() <= Date.now()) return "";
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) return `${hh}:${mm}刷新`;
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${mo}-${dd} ${hh}:${mm}`;
+}
+
+function formatEtaShort(ms: number | null | undefined): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "";
+  const totalMins = Math.max(1, Math.floor(ms / 60000));
+  const days = Math.floor(totalMins / (24 * 60));
+  const hours = Math.floor((totalMins % (24 * 60)) / 60);
+  const mins = totalMins % 60;
+  if (days > 0) return `${days}天${hours}时`;
+  if (hours > 0) return `${hours}时${mins}分`;
+  return `${mins}分`;
 }
 
 function barColorClass(pct: number | null, expired: boolean): string {
@@ -248,6 +281,20 @@ function renderQuotaGroupBox(
       ? `<span class="model-limit-hint" title="${escapeHtml(`可用模型：${acc.availableModels.join(", ")}`)}">仅 ${escapeHtml(acc.availableModels.join(" / "))}</span>`
       : "";
 
+  const renderForecastHint = (w: EvaluatedWindow, expired: boolean): string => {
+    if (expired || !w.resetAt || w.burnRatePctPerHour === null || w.burnRatePctPerHour === undefined) {
+      return "";
+    }
+    if (w.willExhaustBeforeReset && typeof w.etaExhaustMs === "number") {
+      const etaText = formatEtaShort(w.etaExhaustMs);
+      return `<span class="forecast-warn" title="按当前速率约 ${w.burnRatePctPerHour}%/h，可能在刷新前提前耗尽">⚡ 约${escapeHtml(etaText)}耗尽</span>`;
+    }
+    return `<span class="forecast-ok" title="当前速率约 ${w.burnRatePctPerHour}%/h，预计可支撑到重置">✓ 可撑到刷新</span>`;
+  };
+
+  const fiveClock = acc.supports5h && !fiveTimer.expired ? formatResetClock(five.resetAt) : "";
+  const weekClock = !weekTimer.expired ? formatResetClock(week.resetAt) : "";
+
   return `
     <div class="quota-group-box">
       <div class="quota-group-head">
@@ -275,7 +322,11 @@ function renderQuotaGroupBox(
           }%"></div>
         </div>
         <div class="quota-meta">
-          <span class="countdown ${fiveTimer.expired ? "countdown-expired" : ""}" data-reset="${escapeHtml(five.resetAt || "")}" data-supports="${acc.supports5h ? "1" : "0"}" data-mode="5h">${escapeHtml(fiveTimer.text)}</span>
+          <span class="quota-meta-left">
+            <span class="countdown ${fiveTimer.expired ? "countdown-expired" : ""}" data-reset="${escapeHtml(five.resetAt || "")}" data-supports="${acc.supports5h ? "1" : "0"}" data-mode="5h">${escapeHtml(fiveTimer.text)}</span>
+            ${fiveClock ? `<span class="reset-clock">· ${escapeHtml(fiveClock)}</span>` : ""}
+          </span>
+          ${renderForecastHint(five, fiveTimer.expired)}
         </div>
       </div>
 
@@ -290,7 +341,11 @@ function renderQuotaGroupBox(
           }%"></div>
         </div>
         <div class="quota-meta">
-          <span class="countdown ${weekTimer.expired ? "countdown-expired" : ""}" data-reset="${escapeHtml(week.resetAt || "")}" data-supports="1" data-mode="weekly">${escapeHtml(weekTimer.text)}</span>
+          <span class="quota-meta-left">
+            <span class="countdown ${weekTimer.expired ? "countdown-expired" : ""}" data-reset="${escapeHtml(week.resetAt || "")}" data-supports="1" data-mode="weekly">${escapeHtml(weekTimer.text)}</span>
+            ${weekClock ? `<span class="reset-clock">· ${escapeHtml(weekClock)}</span>` : ""}
+          </span>
+          ${renderForecastHint(week, weekTimer.expired)}
         </div>
       </div>
     </div>`;
@@ -392,18 +447,54 @@ function render(): void {
           : ""
       : "";
 
+  const readyCount = payload.accounts.filter((a) => {
+    const gr = geminiRecMap.get(a.id);
+    const cr = claudeRecMap.get(a.id);
+    return gr?.status === "ready" || (accountHasClaudeGpt(a) && cr?.status === "ready");
+  }).length;
+  const totalEffTokens = payload.accounts.reduce((sum, a) => sum + (a.todayUsage?.effectiveTokens || 0), 0);
+  const totalSessions = payload.accounts.reduce((sum, a) => sum + (a.todayUsage?.sessions || 0), 0);
+  const kpiLine = `可用账号 ${readyCount}/${payload.accounts.length} · 今日总净耗 ${formatTokens(totalEffTokens)} tok${totalSessions > 0 ? `（${totalSessions} 会话）` : ""}`;
+
   const bannerHtml = bestGeminiRec
     ? `<div class="rec-banner rec-ok">
-         <div>推荐优先使用 <strong>${escapeHtml(bestGeminiRec.accountName)}</strong>（${planLabel(bestGeminiRec.plan)}）— Gemini ${escapeHtml(bestGeminiRec.reason)}</div>
-         ${claudeBannerSub}
+         <div class="rec-banner-main">
+           <div>推荐优先使用 <strong>${escapeHtml(bestGeminiRec.accountName)}</strong>（${planLabel(bestGeminiRec.plan)}）— Gemini ${escapeHtml(bestGeminiRec.reason)}</div>
+           ${claudeBannerSub}
+           <div class="rec-kpi">${escapeHtml(kpiLine)}</div>
+         </div>
+         <button type="button" class="btn btn-sm" id="btn-send-advice" title="把当前最优账号与配额简报发送到对话，或复制供分配参考">发送建议给 AI</button>
        </div>`
     : `<div class="rec-banner ${bestClaudeRec ? "rec-ok" : "rec-warn"}">
-         <div>Gemini 当前暂无可用账号，请等待倒计时刷新或切号刷新。</div>
-         ${claudeBannerSub}
+         <div class="rec-banner-main">
+           <div>Gemini 当前暂无可用账号，请等待倒计时刷新或切号刷新。</div>
+           ${claudeBannerSub}
+           <div class="rec-kpi">${escapeHtml(kpiLine)}</div>
+         </div>
+         <button type="button" class="btn btn-sm" id="btn-send-advice" title="把当前配额简报发送到对话，或复制供参考">发送建议给 AI</button>
        </div>`;
 
-  const cardsHtml = payload.accounts
-    .map((acc) => {
+  let displayAccounts = [...payload.accounts];
+  if (onlyReady) {
+    displayAccounts = displayAccounts.filter((a) => {
+      const gr = geminiRecMap.get(a.id);
+      const cr = claudeRecMap.get(a.id);
+      return gr?.status === "ready" || (accountHasClaudeGpt(a) && cr?.status === "ready");
+    });
+  }
+  if (sortMode === "recommended") {
+    displayAccounts.sort((a, b) => {
+      const sa = geminiRecMap.get(a.id)?.score ?? -9999;
+      const sb = geminiRecMap.get(b.id)?.score ?? -9999;
+      return sb - sa;
+    });
+  }
+
+  const cardsHtml =
+    displayAccounts.length === 0
+      ? `<div class="empty-state">当前筛选下暂无可用账号，点击右上角「只看可用」可恢复显示全部账号。</div>`
+      : displayAccounts
+          .map((acc) => {
       const hasClaude = accountHasClaudeGpt(acc);
       const geminiRec = geminiRecMap.get(acc.id);
       const claudeRec = claudeRecMap.get(acc.id);
@@ -519,6 +610,16 @@ function render(): void {
           ${renderArchiveSwitch(payload)}
         </div>
         <div class="toolbar">
+          <button
+            class="btn ${sortMode === "recommended" ? "btn-chip-active" : ""}"
+            id="btn-sort-mode"
+            title="切换按默认档案顺序或综合推荐得分排序"
+          >${sortMode === "recommended" ? "排序：推荐优先" : "排序：默认"}</button>
+          <button
+            class="btn ${onlyReady ? "btn-chip-active" : ""}"
+            id="btn-only-ready"
+            title="只显示当前仍有可用额度的账号"
+          >只看可用</button>
           <button
             class="btn"
             id="btn-refresh"
@@ -831,6 +932,55 @@ function bindEvents(): void {
   document.getElementById("btn-refresh")?.addEventListener("click", () => {
     statusMessage = "";
     void callAppTool("app_get_board_state");
+  });
+
+  document.getElementById("btn-sort-mode")?.addEventListener("click", () => {
+    sortMode = sortMode === "default" ? "recommended" : "default";
+    render();
+  });
+
+  document.getElementById("btn-only-ready")?.addEventListener("click", () => {
+    onlyReady = !onlyReady;
+    render();
+  });
+
+  document.getElementById("btn-send-advice")?.addEventListener("click", async () => {
+    if (!currentPayload) return;
+    const gRec = (currentPayload.recommendations.gemini || []).find((r) => r.status === "ready");
+    const cRec = (currentPayload.recommendations.claude_gpt || []).find((r) => {
+      const a = currentPayload?.accounts.find((x) => x.id === r.accountId);
+      return r.status === "ready" && a && accountHasClaudeGpt(a);
+    });
+    const lines = [
+      "当前多账号额度分配简报：",
+      gRec
+        ? `- Gemini 优先推荐：${gRec.accountName}（${planLabel(gRec.plan)}）— ${gRec.reason}`
+        : "- Gemini 暂无可用账号",
+    ];
+    if (cRec) {
+      lines.push(`- Claude/GPT 优先推荐：${cRec.accountName}（${planLabel(cRec.plan)}）— ${cRec.reason}`);
+    }
+    const text = lines.join("\n");
+    try {
+      const res = await app.sendMessage({ role: "user", content: [{ type: "text", text }] });
+      if (!res?.isError) {
+        statusMessage = "已将当前多账号分配建议发送到对话。";
+        statusIsError = false;
+        render();
+        return;
+      }
+    } catch {
+      // 全局独立视图无具体会话上下文时自动降级到剪贴板复制
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      statusMessage = "已复制任务分配建议到剪贴板，可直接在对话中粘贴使用。";
+      statusIsError = false;
+    } catch {
+      statusMessage = text;
+      statusIsError = false;
+    }
+    render();
   });
 
   document.getElementById("tier-guide-panel")?.addEventListener("toggle", (e) => {

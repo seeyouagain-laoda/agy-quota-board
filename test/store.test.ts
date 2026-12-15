@@ -92,6 +92,40 @@ test("evaluateWindow 在越过 resetAt 后自动刷新为满血 100%", () => {
   assert.equal(ev.isExhausted, false);
 });
 
+test("evaluateWindow 准确计算消耗速率与能否撑到重置的续航预测", () => {
+  const now = Date.now();
+  // 5h 窗口已过去 1 小时（剩 4 小时），剩余仅 35%（消耗了 65% => 速率 65%/h => 预计 0.54 小时耗尽 < 4h）
+  const fastWin = evaluateWindow(
+    {
+      remainingPct: 35,
+      resetAt: new Date(now + 4 * 3600_000).toISOString(),
+      lastCalibratedAt: new Date(now).toISOString(),
+      callsSinceCalibration: 10,
+      sessionsSinceCalibration: 1,
+    },
+    now,
+    "5h",
+  );
+  assert.equal(fastWin.willExhaustBeforeReset, true);
+  assert.ok((fastWin.burnRatePctPerHour ?? 0) > 60);
+  assert.ok((fastWin.etaExhaustMs ?? Infinity) < 4 * 3600_000);
+
+  // 5h 窗口已过去 3 小时（剩 2 小时），剩余 85%（仅消耗 15% => 5%/h => 预计 17h 耗尽 >> 2h）
+  const safeWin = evaluateWindow(
+    {
+      remainingPct: 85,
+      resetAt: new Date(now + 2 * 3600_000).toISOString(),
+      lastCalibratedAt: new Date(now).toISOString(),
+      callsSinceCalibration: 2,
+      sessionsSinceCalibration: 1,
+    },
+    now,
+    "5h",
+  );
+  assert.equal(safeWin.willExhaustBeforeReset, false);
+  assert.equal(safeWin.burnRatePctPerHour, 5);
+});
+
 test("syncFromPrismSnapshot 拦截冷启动残缺全 0 样本并支持多号排序推荐", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-board-test-"));
   try {
