@@ -287,9 +287,9 @@ function renderQuotaGroupBox(
     }
     if (w.willExhaustBeforeReset && typeof w.etaExhaustMs === "number") {
       const etaText = formatEtaShort(w.etaExhaustMs);
-      return `<span class="forecast-warn" title="按当前速率约 ${w.burnRatePctPerHour}%/h，可能在刷新前提前耗尽">⚡ 约${escapeHtml(etaText)}耗尽</span>`;
+      return `<div class="quota-forecast-row"><span class="forecast-warn" title="按当前速率约 ${w.burnRatePctPerHour}%/h，可能在刷新前提前耗尽">⚡ 约${escapeHtml(etaText)}耗尽</span></div>`;
     }
-    return `<span class="forecast-ok" title="当前速率约 ${w.burnRatePctPerHour}%/h，预计可支撑到重置">✓ 可撑到刷新</span>`;
+    return `<div class="quota-forecast-row"><span class="forecast-ok" title="当前速率约 ${w.burnRatePctPerHour}%/h，预计可支撑到重置">✓ 可撑到刷新</span></div>`;
   };
 
   const fiveClock = acc.supports5h && !fiveTimer.expired ? formatResetClock(five.resetAt) : "";
@@ -322,10 +322,10 @@ function renderQuotaGroupBox(
           }%"></div>
         </div>
         <div class="quota-meta">
-          <span class="quota-meta-left">
+          <div class="quota-meta-top">
             <span class="countdown ${fiveTimer.expired ? "countdown-expired" : ""}" data-reset="${escapeHtml(five.resetAt || "")}" data-supports="${acc.supports5h ? "1" : "0"}" data-mode="5h">${escapeHtml(fiveTimer.text)}</span>
-            ${fiveClock ? `<span class="reset-clock">· ${escapeHtml(fiveClock)}</span>` : ""}
-          </span>
+            ${fiveClock ? `<span class="reset-clock">${escapeHtml(fiveClock)}</span>` : ""}
+          </div>
           ${renderForecastHint(five, fiveTimer.expired)}
         </div>
       </div>
@@ -341,10 +341,10 @@ function renderQuotaGroupBox(
           }%"></div>
         </div>
         <div class="quota-meta">
-          <span class="quota-meta-left">
+          <div class="quota-meta-top">
             <span class="countdown ${weekTimer.expired ? "countdown-expired" : ""}" data-reset="${escapeHtml(week.resetAt || "")}" data-supports="1" data-mode="weekly">${escapeHtml(weekTimer.text)}</span>
-            ${weekClock ? `<span class="reset-clock">· ${escapeHtml(weekClock)}</span>` : ""}
-          </span>
+            ${weekClock ? `<span class="reset-clock">${escapeHtml(weekClock)}</span>` : ""}
+          </div>
           ${renderForecastHint(week, weekTimer.expired)}
         </div>
       </div>
