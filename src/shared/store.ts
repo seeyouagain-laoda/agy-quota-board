@@ -567,11 +567,31 @@ export function syncFromPrismSnapshot(state: QuotaBoardState, explicitDir?: stri
   let changed = false;
   const accountKeyToId = new Map<string, string>();
 
+  // 若已有绑定邮箱或正式指纹的账号，自动清理早期因切号瞬间未拿到邮箱而生成的匿名 local 幽灵账号
+  const hasRealAccount = state.accounts.some(
+    (a) => Boolean(a.email) || (Boolean(a.prismIdentity) && a.prismIdentity !== "local"),
+  );
+  if (hasRealAccount) {
+    const beforeLen = state.accounts.length;
+    state.accounts = state.accounts.filter((a) => !(a.prismIdentity === "local" && !a.email));
+    if (state.accounts.length !== beforeLen) {
+      if (!state.accounts.some((a) => a.id === state.activeAccountId) && state.accounts[0]) {
+        state.activeAccountId = state.accounts[0].id;
+      }
+      changed = true;
+    }
+  }
+
   for (const [key, entry] of Object.entries(snap.accounts)) {
     if (!entry || typeof entry !== "object") continue;
     const accountKey = entry.accountKey || key;
     const email = (entry.email || "").trim();
     const displayName = (entry.displayName || "").trim();
+    // 切号或鉴权刷新瞬间 GetUserStatus 可能短暂未返回 email，导致美化插件退化为 accountKey="local"；
+    // 跳过无邮箱的匿名 local 快照，防止把当前已登录账号额外复制成一个「谷歌账号 N」。
+    if ((accountKey === "local" || key === "local") && !email) {
+      continue;
+    }
     const entryUpdatedAt = entry.updatedAt || snap.updatedAt || new Date().toISOString();
 
     let acc = state.accounts.find(

@@ -186,7 +186,7 @@ function checkPrismBridgeStatus(): PrismBridgeStatus {
   }
   try {
     const content = fs.readFileSync(storePath, "utf-8");
-    if (!content.includes("exportQuotaSnapshotForBoard")) {
+    if (!content.includes("exportQuotaSnapshotForBoard") || content.includes("identity || email || 'local'")) {
       return "patch_missing";
     }
   } catch {
@@ -230,7 +230,9 @@ function exportQuotaSnapshotForBoard(user, quota, identity, at) {
     const modelLabels = Array.isArray(us.cascadeModelConfigData?.clientModelConfigs)
       ? us.cascadeModelConfigData.clientModelConfigs.map((c) => (typeof c?.label === 'string' ? c.label.trim() : '')).filter(Boolean)
       : [];
-    const accountKey = identity || email || 'local';
+    // 若切号/鉴权刷新瞬间缺少账号指纹与邮箱，直接跳过本次快照落盘，避免生成重复的匿名 local 幽灵账号
+    if (!identity && !email) return;
+    const accountKey = identity || email;
     const dataDir = _agyJoin(_agyHomedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-quota-board');
     _agyMkdirSync(dataDir, { recursive: true });
     const snapPath = _agyJoin(dataDir, 'prism_snapshot.json');
@@ -276,6 +278,20 @@ function repairPrismBridge(): { ok: boolean; message: string } {
   const navMsg = navRes.updatedFiles && navRes.updatedFiles > 0 ? `；${navRes.message}` : "";
 
   if (orig.includes("exportQuotaSnapshotForBoard")) {
+    let patchedExisting = orig;
+    const legacyFallback = "    const accountKey = identity || email || 'local';";
+    if (patchedExisting.includes(legacyFallback)) {
+      patchedExisting = patchedExisting.replace(
+        legacyFallback,
+        "    if (!identity && !email) return;\n    const accountKey = identity || email;",
+      );
+      fs.writeFileSync(`${storePath}.bak_board`, orig, "utf-8");
+      fs.writeFileSync(storePath, patchedExisting, "utf-8");
+      return {
+        ok: true,
+        message: `已升级美化插件快照防重保护（禁止匿名 local 重复建档）${navMsg}。重启一次 Antigravity 即可生效。`,
+      };
+    }
     if (navRes.updatedFiles && navRes.updatedFiles > 0) {
       return {
         ok: true,

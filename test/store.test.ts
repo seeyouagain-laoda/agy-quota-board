@@ -198,6 +198,81 @@ test("syncFromPrismSnapshot 拦截冷启动残缺全 0 样本并支持多号排�
   }
 });
 
+test("syncFromPrismSnapshot 忽略无邮箱 local 匿名快照并自动清理已有幽灵账号", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-local-dedup-test-"));
+  try {
+    const baseState = createDefaultState();
+    baseState.accounts = [
+      {
+        ...baseState.accounts[0],
+        id: "acc-real",
+        name: "realuser",
+        label: "realuser@example.com",
+        email: "realuser@example.com",
+        prismIdentity: "hash1",
+      },
+      {
+        ...baseState.accounts[0],
+        id: "acc-ghost",
+        name: "谷歌账号 2",
+        label: "已联动美化插件",
+        email: undefined,
+        prismIdentity: "local",
+      },
+    ];
+    baseState.activeAccountId = "acc-ghost";
+    fs.writeFileSync(path.join(tmpDir, "state.json"), JSON.stringify(baseState, null, 2));
+
+    fs.writeFileSync(
+      path.join(tmpDir, "prism_snapshot.json"),
+      JSON.stringify({
+        version: 1,
+        currentAccountKey: "local",
+        updatedAt: "2026-12-18T04:00:00.000Z",
+        accounts: {
+          hash1: {
+            accountKey: "hash1",
+            email: "realuser@example.com",
+            updatedAt: "2026-12-18T03:00:00.000Z",
+            groups: [
+              {
+                id: "gemini",
+                description: "Models within this group: Gemini 4 Hydrogen",
+                windows: {
+                  "5h": { available: true, remaining: 1, resetAt: null },
+                  weekly: { available: true, remaining: 0.5, resetAt: "2026-12-22T06:00:00.000Z" },
+                },
+              },
+            ],
+          },
+          local: {
+            accountKey: "local",
+            email: "",
+            updatedAt: "2026-12-18T04:00:00.000Z",
+            groups: [
+              {
+                id: "gemini",
+                description: "Models within this group: Gemini 4 Hydrogen",
+                windows: {
+                  "5h": { available: true, remaining: 1, resetAt: null },
+                  weekly: { available: true, remaining: 0.5, resetAt: "2026-12-22T06:00:00.000Z" },
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    const loaded = loadState(tmpDir);
+    assert.equal(loaded.accounts.length, 1);
+    assert.equal(loaded.accounts[0].id, "acc-real");
+    assert.equal(loaded.activeAccountId, "acc-real");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("ensurePrismSidebarNav 幂等注入与检查", () => {
   const tmpPrism = fs.mkdtempSync(path.join(os.tmpdir(), "agy-prism-patch-test-"));
   try {
