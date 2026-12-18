@@ -1,12 +1,16 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 const MARKER = "syncQuotaBoardNav";
+const ARCHIVE_MARKER = "syncArchiveGuard";
 
 export interface PrismNavPatchResult {
   ok: boolean;
   installed: boolean;
+  archiveGuardInstalled?: boolean;
+  archiveGuardEnabled?: boolean;
   updatedFiles?: number;
   message: string;
 }
@@ -122,33 +126,139 @@ const NAV_HELPER_SNIPPET = `    const QUOTA_BOARD_PATH = '/view/mcp-app%2Fagy-qu
     }
 `;
 
+function buildArchiveGuardSnippet(enabled: boolean): string {
+  return `    const ARCHIVE_GUARD_ENABLED = ${enabled ? "true" : "false"};
+    /**
+     * 通过美化插件注入层实时守护左侧栏悬停「归档」防误触（抗 Antigravity 客户端升级覆盖）。
+     */
+    function syncArchiveGuard() {
+      if (isDead() || !doc) return;
+      const P_ID = 'agy-prism-hide-archive-btn';
+      const ASAR_ID = 'agy-hide-sidebar-archive-btn';
+      const el = doc.getElementById(P_ID);
+      const asarEl = doc.getElementById(ASAR_ID);
+      if (ARCHIVE_GUARD_ENABLED) {
+        if (!el) {
+          const target = doc.head || doc.documentElement;
+          if (target) mut(() => {
+            const st = doc.createElement('style');
+            st.id = P_ID;
+            st.textContent = '[data-testid="conversation-archive-button"]{display:none!important;}';
+            target.appendChild(st);
+          });
+        }
+        if (asarEl && asarEl.disabled) mut(() => { asarEl.disabled = false; });
+      } else {
+        if (el) mut(() => el.remove());
+        if (asarEl && !asarEl.disabled) mut(() => { asarEl.disabled = true; });
+      }
+    }
+`;
+}
+
+export function getPrismArchiveGuardStatus(prismDir?: string): { installed: boolean; enabled: boolean } {
+  const enhancerPath = path.join(resolvePrismRootDir(prismDir), "host-workbench-enhancer.js");
+  if (!fs.existsSync(enhancerPath)) {
+    return { installed: false, enabled: false };
+  }
+  try {
+    const content = fs.readFileSync(enhancerPath, "utf-8");
+    if (!content.includes(ARCHIVE_MARKER)) {
+      return { installed: false, enabled: false };
+    }
+    const m = content.match(/const ARCHIVE_GUARD_ENABLED\s*=\s*(true|false)\s*;/);
+    return {
+      installed: true,
+      enabled: m ? m[1] === "true" : true,
+    };
+  } catch {
+    return { installed: false, enabled: false };
+  }
+}
+
+export function hotInjectPrism(prismDir?: string): boolean {
+  const rootDir = resolvePrismRootDir(prismDir);
+  const injectPath = path.join(rootDir, "inject.js");
+  if (!fs.existsSync(injectPath)) return false;
+  try {
+    execFileSync(process.execPath, [injectPath], {
+      cwd: rootDir,
+      encoding: "utf-8",
+      timeout: 12000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function setPrismArchiveGuard(
+  enabled: boolean,
+  opts: { prismDir?: string; hotInject?: boolean } = {},
+): { ok: boolean; hotInjected: boolean; message: string } {
+  const rootDir = resolvePrismRootDir(opts.prismDir);
+  const ensureRes = ensurePrismSidebarNav({ prismDir: rootDir, archiveGuardEnabled: enabled });
+  if (!ensureRes.ok) {
+    return { ok: false, hotInjected: false, message: ensureRes.message };
+  }
+  const enhancerPath = path.join(rootDir, "host-workbench-enhancer.js");
+  const cur = fs.readFileSync(enhancerPath, "utf-8");
+  const re = /const ARCHIVE_GUARD_ENABLED\s*=\s*(?:true|false)\s*;/;
+  const desired = `const ARCHIVE_GUARD_ENABLED = ${enabled ? "true" : "false"};`;
+  let updated = false;
+  if (re.test(cur)) {
+    const next = cur.replace(re, desired);
+    if (next !== cur) {
+      writeWithBackup(enhancerPath, cur, next);
+      updated = true;
+    }
+  }
+  const shouldInject = opts.hotInject !== false && (updated || (ensureRes.updatedFiles ?? 0) > 0);
+  const hotInjected = shouldInject ? hotInjectPrism(rootDir) : false;
+  return {
+    ok: true,
+    hotInjected,
+    message: enabled ? "已开启美化插件实时归档防误触。" : "已关闭美化插件实时归档防误触。",
+  };
+}
+
 /**
- * 为已安装的 obsidian-prism 幂等检查或重装左侧边栏「账号额度监控」保底入口。
+ * 为已安装的 obsidian-prism 幂等检查或重装左侧边栏「账号额度监控」保底入口与归档防误触实时守护。
  */
-export function ensurePrismSidebarNav(opts: { prismDir?: string; checkOnly?: boolean } = {}): PrismNavPatchResult {
+export function ensurePrismSidebarNav(
+  opts: { prismDir?: string; checkOnly?: boolean; archiveGuardEnabled?: boolean } = {},
+): PrismNavPatchResult {
   const rootDir = resolvePrismRootDir(opts.prismDir);
   const checkOnly = Boolean(opts.checkOnly);
+  const archiveGuardEnabled = opts.archiveGuardEnabled !== false;
   const enhancerPath = path.join(rootDir, "host-workbench-enhancer.js");
   if (!fs.existsSync(enhancerPath)) {
     return { ok: false, installed: false, message: "未找到 obsidian-prism 的 host-workbench-enhancer.js。" };
   }
 
   const enhOrig = fs.readFileSync(enhancerPath, "utf-8");
-  const hasEnh = enhOrig.includes(MARKER);
+  const hasNav = enhOrig.includes(MARKER);
+  const hasArchive = enhOrig.includes(ARCHIVE_MARKER);
+  const archiveMatch = enhOrig.match(/const ARCHIVE_GUARD_ENABLED\s*=\s*(true|false)\s*;/);
+  const archiveCurEnabled = archiveMatch ? archiveMatch[1] === "true" : false;
+
   if (checkOnly) {
+    const allInstalled = hasNav && hasArchive;
     return {
       ok: true,
-      installed: hasEnh,
-      message: hasEnh
-        ? "obsidian-prism 左侧边栏保底入口已就绪。"
-        : "obsidian-prism 尚未注入左侧边栏保底入口。",
+      installed: allInstalled,
+      archiveGuardInstalled: hasArchive,
+      archiveGuardEnabled: archiveCurEnabled,
+      message: allInstalled
+        ? "obsidian-prism 左侧边栏保底入口与实时归档守护均已就绪。"
+        : "obsidian-prism 尚未完整注入左侧边栏保底入口或实时归档守护。",
     };
   }
 
   let updatedFiles = 0;
+  let next = enhOrig;
 
-  if (!hasEnh) {
-    let next = enhOrig;
+  if (!hasNav) {
     const svgAnchor =
       "      else if (kind === 'moreDots') for (const cx of [6, 12, 18]) svg.appendChild(mkN('circle', { cx, cy: 12, r: 1.2, fill: 'currentColor', stroke: 'none' }));\n      return svg;";
     if (!next.includes(svgAnchor)) {
@@ -194,7 +304,29 @@ export function ensurePrismSidebarNav(opts: { prismDir?: string; checkOnly?: boo
       "qa(doc, '.ag-cs-code-fold-btn,.ag-cs-nav-outline-popover,.ag-cs-nav-outline-trigger,.ag-cs-sb-more-wrap').forEach((n) => n.remove());",
       "qa(doc, '.ag-cs-code-fold-btn,.ag-cs-nav-outline-popover,.ag-cs-nav-outline-trigger,.ag-cs-sb-more-wrap,.ag-cs-quota-nav').forEach((n) => n.remove());",
     );
+  }
 
+  if (!hasArchive) {
+    const overflowAnchor = "    function syncSidebarOverflowTools() {";
+    if (!next.includes(overflowAnchor)) {
+      return { ok: false, installed: false, message: "未找到 syncSidebarOverflowTools() 挂载点，无法注入归档守护。" };
+    }
+    next = next.replace(overflowAnchor, `${buildArchiveGuardSnippet(archiveGuardEnabled)}${overflowAnchor}`);
+    next = next.replace(
+      "syncQuotaBoardNav();",
+      "syncQuotaBoardNav();\nsyncArchiveGuard();",
+    );
+    next = next.replace(
+      "qa(doc, '.ag-cs-code-fold-btn,.ag-cs-nav-outline-popover,.ag-cs-nav-outline-trigger,.ag-cs-sb-more-wrap,.ag-cs-quota-nav').forEach((n) => n.remove());",
+      "qa(doc, '.ag-cs-code-fold-btn,.ag-cs-nav-outline-popover,.ag-cs-nav-outline-trigger,.ag-cs-sb-more-wrap,.ag-cs-quota-nav,#agy-prism-hide-archive-btn').forEach((n) => n.remove());",
+    );
+  }
+  // 确保同时保留在仅含 syncArchiveGuard 调用且缺 cleanup 的情况下幂等
+  if (next.includes("syncQuotaBoardNav();") && !next.includes("syncArchiveGuard();")) {
+    next = next.replace("syncQuotaBoardNav();", "syncQuotaBoardNav();\nsyncArchiveGuard();");
+  }
+
+  if (next !== enhOrig) {
     writeWithBackup(enhancerPath, enhOrig, next);
     updatedFiles += 1;
   }
@@ -228,11 +360,11 @@ export function ensurePrismSidebarNav(opts: { prismDir?: string; checkOnly?: boo
     if (!fs.existsSync(targetPath)) continue;
     const orig = fs.readFileSync(targetPath, "utf-8");
     if (orig.includes(".ag-cs-quota-nav")) continue;
-    const next = orig
+    const nextRel = orig
       .replace(".ag-cs-sb-more-wrap,.ag-cs-mid-scroll-reticle", ".ag-cs-sb-more-wrap,.ag-cs-quota-nav,.ag-cs-mid-scroll-reticle")
       .replace(".ag-cs-diff-ctx-menu, .ag-cs-sb-more-wrap", ".ag-cs-diff-ctx-menu, .ag-cs-sb-more-wrap, .ag-cs-quota-nav");
-    if (next !== orig) {
-      writeWithBackup(targetPath, orig, next);
+    if (nextRel !== orig) {
+      writeWithBackup(targetPath, orig, nextRel);
       updatedFiles += 1;
     }
   }
@@ -240,10 +372,12 @@ export function ensurePrismSidebarNav(opts: { prismDir?: string; checkOnly?: boo
   return {
     ok: true,
     installed: true,
+    archiveGuardInstalled: true,
+    archiveGuardEnabled,
     updatedFiles,
     message:
       updatedFiles > 0
-        ? `已为 obsidian-prism 注入左侧边栏保底入口（更新 ${updatedFiles} 个文件）。`
-        : "obsidian-prism 左侧边栏保底入口已存在，无需重复注入。",
+        ? `已为 obsidian-prism 注入侧边栏保底入口与实时归档守护（更新 ${updatedFiles} 个文件）。`
+        : "obsidian-prism 侧边栏保底入口与实时归档守护已就绪，无需重复注入。",
   };
 }

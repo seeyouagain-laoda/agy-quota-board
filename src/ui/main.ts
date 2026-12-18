@@ -78,6 +78,7 @@ interface BoardPayload {
   bridgeStatus?: BridgeStatus;
   bridgeRepairMessage?: string;
   archivePatchStatus?: ArchivePatchStatus;
+  archiveGuardMode?: "prism_live" | "asar";
   archivePendingAction?: "enable" | "disable" | null;
   archivePatchDir?: string;
   archiveRepairMessage?: string;
@@ -722,10 +723,11 @@ function render(): void {
 function renderArchiveModal(payload: BoardPayload): string {
   if (!showArchiveModal) return "";
   const isEnabled = payload.archivePatchStatus === "patched";
-  const pending = payload.archivePendingAction;
+  const isPrismLive = payload.archiveGuardMode === "prism_live";
+  const pending = isPrismLive ? null : payload.archivePendingAction;
   const targetAction: "enable" | "disable" = isEnabled ? "disable" : "enable";
   const actionBtnText = archiveToggleBusy
-    ? "正在准备切换包，请稍候..."
+    ? "正在切换，请稍候..."
     : isEnabled
       ? "关闭防误触（恢复原生悬停归档）"
       : "开启防误触（隐藏悬停归档按钮）";
@@ -743,13 +745,23 @@ function renderArchiveModal(payload: BoardPayload): string {
             <li><strong>解决痛点</strong>：Antigravity 左侧会话列表在鼠标悬停时，右侧会直接浮出「归档」快捷图标，切换对话时容易手滑误触，把正在用的对话藏进归档。</li>
             <li><strong>开启效果</strong>：自动隐藏悬停时直接露出的「归档」快捷图标，彻底避免误触。</li>
             <li><strong>放心保留</strong>：不会删减功能——对话右侧「<code>...</code> 三点菜单」里的归档入口依然完整保留，需要归档时随时可用。</li>
-            <li><strong>生效机制</strong>：本功能通过修改客户端本地资源（<code>app.asar</code>）实现。若点击切换时客户端正处于运行占用状态，系统会先预编译好新包，关闭一次 Antigravity 后双击脚本即可生效。</li>
+            <li><strong>为什么不会再失效</strong>：${
+              isPrismLive
+                ? "已接入 Obsidian Prism 美化插件实时守护（默认自动开启），<strong>Antigravity 客户端自动更新不会覆盖本设置</strong>，且点击开关可免重启即时生效。"
+                : "通过修改客户端本地资源（<code>app.asar</code>）实现；已自动记住你的开关偏好，后续客户端更新后会自动触发恢复。"
+            }</li>
           </ul>
         </div>
 
         <div class="detect-diag-box" style="margin-bottom: 12px;">
           <div class="detect-diag-title">
-            当前状态：${isEnabled ? "✅ 已开启（已隐藏悬停归档按钮）" : "⚪ 已关闭（显示原生悬停归档按钮）"}
+            当前状态：${
+              isEnabled
+                ? isPrismLive
+                  ? "✅ 已开启（美化插件实时守护中 · 客户端更新不失效）"
+                  : "✅ 已开启（已隐藏悬停归档按钮）"
+                : "⚪ 已关闭（显示原生悬停归档按钮）"
+            }
           </div>
           ${
             pending

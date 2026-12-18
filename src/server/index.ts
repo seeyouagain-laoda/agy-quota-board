@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,7 +28,12 @@ import {
   resolvePrismSnapshotPath,
   saveState,
 } from "../shared/store.js";
-import { ensurePrismSidebarNav } from "../shared/prism-nav-patch.js";
+import {
+  ensurePrismSidebarNav,
+  getPrismArchiveGuardStatus,
+  resolvePrismRootDir,
+  setPrismArchiveGuard,
+} from "../shared/prism-nav-patch.js";
 
 const APP_URI = "ui://quota-board/app.html";
 
@@ -91,8 +96,12 @@ function getPendingArchiveAction(): "enable" | "disable" | null {
   }
 }
 
-/** 只读检测左侧任务栏悬停归档按钮隐藏补丁状态 */
+/** 只读检测左侧任务栏悬停归档按钮隐藏补丁状态（综合美化插件实时守护 + app.asar 静态补丁） */
 function checkArchivePatchStatus(): ArchivePatchStatus {
+  const prismGuard = getPrismArchiveGuardStatus();
+  if (prismGuard.installed) {
+    return prismGuard.enabled ? "patched" : "patch_missing";
+  }
   const asarPath = resolveAntigravityAsarPath();
   if (!fs.existsSync(asarPath)) {
     return "asar_not_found";
@@ -105,23 +114,77 @@ function checkArchivePatchStatus(): ArchivePatchStatus {
   }
 }
 
+function getArchiveGuardMode(): "prism_live" | "asar" {
+  const prismGuard = getPrismArchiveGuardStatus();
+  return prismGuard.installed ? "prism_live" : "asar";
+}
+
+function runAsarArchivePatchAsync(action: "enable" | "disable"): void {
+  const scriptPath = resolveArchivePatchScriptPath();
+  if (!fs.existsSync(scriptPath)) return;
+  execFile(
+    "powershell",
+    [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      scriptPath,
+      "-Action",
+      action,
+      "-NonInteractive",
+      "-StageOnLock",
+    ],
+    { timeout: 60000 },
+    () => {},
+  );
+}
+
 /** 开启或关闭左侧任务栏悬停「归档」快捷按钮隐藏补丁 */
 function toggleArchivePatch(action: "enable" | "disable"): { ok: boolean; staged?: boolean; message: string } {
+  const wantHide = action === "enable";
+  const state = loadState();
+  state.hideSidebarArchive = wantHide;
+  saveState(state);
+
+  const actionZh = wantHide ? "开启防误触（隐藏悬停归档）" : "关闭防误触（恢复原生归档）";
+
+  // 优先走 obsidian-prism 实时守护通道：免重启即刻生效，且 Antigravity 客户端自动更新后也不会失效
+  if (fs.existsSync(path.join(resolvePrismRootDir(), "host-workbench-enhancer.js"))) {
+    const prismRes = setPrismArchiveGuard(wantHide, { hotInject: true });
+    if (prismRes.ok) {
+      // 同步让 app.asar 后台跟进（若被占用仅静默预编译，不打扰当前免重启体验）
+      const asarPath = resolveAntigravityAsarPath();
+      if (fs.existsSync(asarPath)) {
+        try {
+          const hasAsarPatch = fs.readFileSync(asarPath).includes("installHideSidebarArchiveButton");
+          if (wantHide !== hasAsarPatch) runAsarArchivePatchAsync(action);
+        } catch {}
+      }
+      return {
+        ok: true,
+        staged: false,
+        message: prismRes.hotInjected
+          ? `已切换为「${actionZh}」，已即时热生效（无需重启，客户端更新也不会关闭）。`
+          : `已切换为「${actionZh}」（已由美化插件持久记住，下次启动自动生效）。`,
+      };
+    }
+  }
+
   const status = checkArchivePatchStatus();
   if (status === "asar_not_found") {
     return { ok: false, message: "未找到 Antigravity 客户端的 app.asar 文件。" };
   }
-  if (action === "enable" && status === "patched") {
+  if (wantHide && status === "patched") {
     return { ok: true, message: "左侧归档防误触已处于开启状态（悬停归档按钮已隐藏）。" };
   }
-  if (action === "disable" && status === "patch_missing") {
+  if (!wantHide && status === "patch_missing") {
     return { ok: true, message: "左侧归档防误触已处于关闭状态（悬停归档按钮正常显示）。" };
   }
   const scriptPath = resolveArchivePatchScriptPath();
   if (!fs.existsSync(scriptPath)) {
     return { ok: false, message: `未找到补丁脚本：${scriptPath}` };
   }
-  const actionZh = action === "enable" ? "开启防误触（隐藏悬停归档）" : "关闭防误触（恢复原生归档）";
   try {
     const out = execFileSync(
       "powershell",
@@ -156,11 +219,31 @@ function toggleArchivePatch(action: "enable" | "disable"): { ok: boolean; staged
     if (msg.includes("占用") || msg.includes("process cannot access")) {
       return {
         ok: false,
-        message: `app.asar 正被客户端占用，请完全退出 Antigravity 后运行「${action === "enable" ? "隐藏左侧归档按钮.bat" : "恢复左侧归档按钮.bat"}」。`,
+        message: `app.asar 正被客户端占用，请完全退出 Antigravity 后运行「${wantHide ? "隐藏左侧归档按钮.bat" : "恢复左侧归档按钮.bat"}」。`,
       };
     }
     return { ok: false, message: `切换失败：${msg}` };
   }
+}
+
+/** 启动时按持久化偏好自动对齐归档防误触状态，防止客户端更新后自动关闭 */
+function reconcileArchiveGuardOnStartup(): void {
+  try {
+    const state = loadState();
+    const wantHide = state.hideSidebarArchive !== false;
+    const prismEnhancer = path.join(resolvePrismRootDir(), "host-workbench-enhancer.js");
+    if (fs.existsSync(prismEnhancer)) {
+      const cur = getPrismArchiveGuardStatus();
+      if (!cur.installed || cur.enabled !== wantHide) {
+        setPrismArchiveGuard(wantHide, { hotInject: true });
+      }
+      return;
+    }
+    // 未装美化插件时，若客户端更新覆盖了 app.asar 则后台自动重补
+    if (wantHide && checkArchivePatchStatus() === "patch_missing") {
+      runAsarArchivePatchAsync("enable");
+    }
+  } catch {}
 }
 
 function resolvePrismStorePath(): string {
@@ -273,8 +356,9 @@ function repairPrismBridge(): { ok: boolean; message: string } {
   if (!fs.existsSync(storePath)) {
     return { ok: false, message: "未找到 obsidian-prism 的 store.mjs，请确认已安装美化插件。" };
   }
+  const wantHide = loadState().hideSidebarArchive !== false;
   const orig = fs.readFileSync(storePath, "utf-8");
-  const navRes = ensurePrismSidebarNav({ checkOnly: false });
+  const navRes = ensurePrismSidebarNav({ checkOnly: false, archiveGuardEnabled: wantHide });
   const navMsg = navRes.updatedFiles && navRes.updatedFiles > 0 ? `；${navRes.message}` : "";
 
   if (orig.includes("exportQuotaSnapshotForBoard")) {
@@ -387,7 +471,8 @@ function buildBoardPayload(state: QuotaBoardState) {
     activeAccountId: state.activeAccountId,
     bridgeStatus: checkPrismBridgeStatus(),
     archivePatchStatus: checkArchivePatchStatus(),
-    archivePendingAction: getPendingArchiveAction(),
+    archiveGuardMode: getArchiveGuardMode(),
+    archivePendingAction: getArchiveGuardMode() === "prism_live" ? null : getPendingArchiveAction(),
     archivePatchDir: resolveArchivePatchDir(),
     lastPrismSyncAt: state.lastPrismSyncAt || null,
     accounts,
@@ -1103,6 +1188,7 @@ function createServer(): McpServer {
 }
 
 async function main(): Promise<void> {
+  reconcileArchiveGuardOnStartup();
   const server = createServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);

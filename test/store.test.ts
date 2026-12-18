@@ -11,7 +11,7 @@ import {
   recommendAccounts,
   syncFromPrismSnapshot,
 } from "../src/shared/store.ts";
-import { ensurePrismSidebarNav } from "../src/shared/prism-nav-patch.ts";
+import { ensurePrismSidebarNav, getPrismArchiveGuardStatus, setPrismArchiveGuard } from "../src/shared/prism-nav-patch.ts";
 
 test("classifyAccountFromSnap 不会受未解锁引导 modelLabels 污染而误判优惠号", () => {
   const res = classifyAccountFromSnap({
@@ -273,7 +273,7 @@ test("syncFromPrismSnapshot 忽略无邮箱 local 匿名快照并自动清理已
   }
 });
 
-test("ensurePrismSidebarNav 幂等注入与检查", () => {
+test("ensurePrismSidebarNav 与归档防误触实时守护幂等注入、状态切换与默认偏好", () => {
   const tmpPrism = fs.mkdtempSync(path.join(os.tmpdir(), "agy-prism-patch-test-"));
   try {
     fs.writeFileSync(
@@ -301,12 +301,23 @@ qa(doc, '.ag-cs-code-fold-btn,.ag-cs-nav-outline-popover,.ag-cs-nav-outline-trig
     const r1 = ensurePrismSidebarNav({ prismDir: tmpPrism });
     assert.equal(r1.ok, true);
     assert.equal(r1.installed, true);
+    assert.equal(r1.archiveGuardInstalled, true);
+    assert.equal(r1.archiveGuardEnabled, true);
     assert.equal(r1.updatedFiles, 1);
 
     // 二次执行应当幂等不重复修改
     const r2 = ensurePrismSidebarNav({ prismDir: tmpPrism });
     assert.equal(r2.ok, true);
     assert.equal(r2.updatedFiles, 0);
+
+    // 可动态切换归档防误触布尔标志
+    setPrismArchiveGuard(false, { prismDir: tmpPrism, hotInject: false });
+    assert.deepEqual(getPrismArchiveGuardStatus(tmpPrism), { installed: true, enabled: false });
+    setPrismArchiveGuard(true, { prismDir: tmpPrism, hotInject: false });
+    assert.deepEqual(getPrismArchiveGuardStatus(tmpPrism), { installed: true, enabled: true });
+
+    const defState = createDefaultState();
+    assert.equal(defState.hideSidebarArchive, true);
   } finally {
     fs.rmSync(tmpPrism, { recursive: true, force: true });
   }

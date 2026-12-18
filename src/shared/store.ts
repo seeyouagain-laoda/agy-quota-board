@@ -101,6 +101,8 @@ export interface QuotaBoardState {
   activeAccountId: string;
   /** 冷却提醒开关：是否在当前账号已耗尽时通过 SessionStart 温和提醒 */
   enableCooldownAlert: boolean;
+  /** 左侧任务栏悬停「归档」防误触偏好（默认开启，客户端升级后自动重装/实时守护） */
+  hideSidebarArchive?: boolean;
   /** 最近一次从 prism_snapshot.json 自动同步的时间 */
   lastPrismSyncAt?: string;
   accounts: AccountRecord[];
@@ -838,6 +840,7 @@ export function createDefaultState(): QuotaBoardState {
     version: 1,
     activeAccountId: first.id,
     enableCooldownAlert: true,
+    hideSidebarArchive: true,
     accounts: [first],
     events: [],
     sessionTrackers: {},
@@ -988,6 +991,8 @@ export function loadState(explicitDir?: string): QuotaBoardState {
           : fallback.activeAccountId,
       enableCooldownAlert:
         typeof parsed.enableCooldownAlert === "boolean" ? parsed.enableCooldownAlert : true,
+      hideSidebarArchive:
+        typeof parsed.hideSidebarArchive === "boolean" ? parsed.hideSidebarArchive : true,
       lastPrismSyncAt:
         typeof parsed.lastPrismSyncAt === "string" ? parsed.lastPrismSyncAt : undefined,
       accounts: Array.isArray(parsed.accounts) && parsed.accounts.length > 0 ? parsed.accounts : fallback.accounts,

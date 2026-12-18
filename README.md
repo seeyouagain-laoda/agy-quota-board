@@ -123,10 +123,12 @@ Google Antigravity 本身不单独售卖，其配额直接绑定 **Google AI / G
 - **自适应单/双栏网格 (`quota-groups-dual`)**：前端不再使用多 Tab 割裂查看。所有账号均在同一页面显示；如果某账号的 `claude_gpt` 组有数值，其内部自动切换为双列网格，左边显示蓝标 `Gemini`、右边并排显示琥珀标 `Claude / GPT`，保持各卡片高度一致，只在 `< 340px` 窄侧栏回落单列。
 - **单文件打包**：使用 `@modelcontextprotocol/ext-apps` 官方 SDK 配合 `esbuild` 编译成零外链、自包含的 `dist/app.html`（MIME 类型 `text/html;profile=mcp-app`），自动跟随宿主亮/暗主题 CSS 变量。
 
-### 5. 左侧栏「归档防误触」开关原理 (`scripts/patch-hide-archive.ps1`)
-- **解决痛点**：Antigravity 左侧会话列表鼠标悬停时右侧会出现「归档（Archive）」快捷图标，切换对话时容易手滑误归档。
-- **实现原理**：在安全备份原版 `app.asar` 后，解包并在 `dist/preload.js` 注入轻量样式函数 `installHideSidebarArchiveButton()`，向渲染页面插入 CSS `[data-testid="conversation-archive-button"]{display:none!important;}`，从而只隐藏悬停快捷图标；对话右侧 **`...` 三点菜单中的归档功能完整保留**。
-- **可逆与热备切换**：支持通过顶部开关弹窗或脚本 `-Action enable` / `disable` 一键开启/卸载恢复；当客户端正运行占用 `app.asar` 时自动在后台预编译 `app.asar.staged`，用户退出客户端后双击 `应用待生效的归档切换.bat` 即可秒级应用。
+### 5. 左侧栏「归档防误触」开关与免重启永久守护原理
+- **解决痛点**：Antigravity 左侧会话列表鼠标悬停时右侧会出现「归档（Archive）」快捷图标，切换对话时容易手滑误归档；而单纯修改客户端 `app.asar` 在每次 Antigravity 自动更新后会失效。
+- **双保险机制**：
+  1. **持久化偏好 + 默认开启 (`state.hideSidebarArchive`)**：用户的防误触开关状态会保存在本地 `state.json` 中（默认自动开启），MCP 服务启动时会自动对齐同步。
+  2. **Obsidian Prism 实时守护（优先，免重启 · 抗更新）**：通过 `syncArchiveGuard()` 在渲染层直接注入 `#agy-prism-hide-archive-btn` 隐藏悬停图标并保留 `...` 三点菜单归档入口；**即使 Antigravity 客户端自身静默升级替换了 `app.asar`，防误触依然 100% 自动保持开启**，在看板中点击开关可免重启热切换。
+  3. **`app.asar` 静态补丁兜底 (`scripts/patch-hide-archive.ps1`)**：未安装美化插件时通过 `dist/preload.js` 注入同样样式并在启动检测到版本覆盖时自动触发重补。
 
 ### 6. Antigravity v2.40.0+ 左侧栏「账号额度监控」入口防丢失原理 (`scripts/patch-prism-sidebar-nav.mjs`)
 - **为什么新版客户端有时找不到入口**：从 Antigravity `v2.40.0` 起，左侧边栏的独立 `Plugins` 区块（`data-testid="plugins-section"`）改为受前端特性开关 `pluginSidebarSection` 门控，且客户端兜底默认值为 `false`（依赖服务端/实验开关 `enable-plugin-sidebar-section` 下发开启）。一旦该开关未开启、MCP 握手尚在冷启动、或误触折叠/隐藏了插件区，左侧栏中的 `账号额度监控` 按钮就会整块消失。

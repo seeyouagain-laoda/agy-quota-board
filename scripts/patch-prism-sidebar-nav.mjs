@@ -1,12 +1,8 @@
 #!/usr/bin/env node
 /**
- * 为已安装的 RMvdesi/obsidian-prism 美化插件幂等注入「账号额度监控」左侧边栏保底入口。
- *
- * 适用场景：
- * - Antigravity v2.40.0+ 将左侧栏原生 Plugins 区块挂载在 `pluginSidebarSection` 实验开关下（默认 false），
- *   或用户折叠/隐藏了 Plugins 分区时，导致「账号额度监控」按钮在左侧导航栏不可见。
- * - 本脚本会在 obsidian-prism 中注入 `syncQuotaBoardNav()`：仅在原生按钮不可见时补出一致风格的按钮，
- *   点击通过原生路由无刷新直达 `/view/mcp-app%2Fagy-quota-board_quota%2Fopen_quota_board`；一旦原生按钮可见则自动去重。
+ * 为已安装的 RMvdesi/obsidian-prism 美化插件幂等注入：
+ * 1. 「账号额度监控」左侧边栏保底入口（适配 Antigravity v2.40.0+ 实验开关隐藏原生插件区）；
+ * 2. 左侧任务栏悬停「归档」防误触实时守护（抗客户端升级覆盖，免重启生效）。
  */
 
 import fs from "node:fs";
@@ -14,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 
 const MARKER = "syncQuotaBoardNav";
+const ARCHIVE_MARKER = "syncArchiveGuard";
 
 export function resolvePrismRootDir(explicitDir) {
   if (explicitDir) return path.resolve(explicitDir);
@@ -126,6 +123,34 @@ const NAV_HELPER_SNIPPET = `    const QUOTA_BOARD_PATH = '/view/mcp-app%2Fagy-qu
     }
 `;
 
+const ARCHIVE_HELPER_SNIPPET = `    const ARCHIVE_GUARD_ENABLED = true;
+    /**
+     * 通过美化插件注入层实时守护左侧栏悬停「归档」防误触（抗 Antigravity 客户端升级覆盖）。
+     */
+    function syncArchiveGuard() {
+      if (isDead() || !doc) return;
+      const P_ID = 'agy-prism-hide-archive-btn';
+      const ASAR_ID = 'agy-hide-sidebar-archive-btn';
+      const el = doc.getElementById(P_ID);
+      const asarEl = doc.getElementById(ASAR_ID);
+      if (ARCHIVE_GUARD_ENABLED) {
+        if (!el) {
+          const target = doc.head || doc.documentElement;
+          if (target) mut(() => {
+            const st = doc.createElement('style');
+            st.id = P_ID;
+            st.textContent = '[data-testid="conversation-archive-button"]{display:none!important;}';
+            target.appendChild(st);
+          });
+        }
+        if (asarEl && asarEl.disabled) mut(() => { asarEl.disabled = false; });
+      } else {
+        if (el) mut(() => el.remove());
+        if (asarEl && !asarEl.disabled) mut(() => { asarEl.disabled = true; });
+      }
+    }
+`;
+
 export function ensurePrismSidebarNav(opts = {}) {
   const rootDir = resolvePrismRootDir(opts.prismDir);
   const checkOnly = Boolean(opts.checkOnly);
@@ -136,20 +161,22 @@ export function ensurePrismSidebarNav(opts = {}) {
 
   const enhOrig = fs.readFileSync(enhancerPath, "utf-8");
   const hasEnh = enhOrig.includes(MARKER);
+  const hasArchive = enhOrig.includes(ARCHIVE_MARKER);
   if (checkOnly) {
+    const allOk = hasEnh && hasArchive;
     return {
       ok: true,
-      installed: hasEnh,
-      message: hasEnh
-        ? "obsidian-prism 左侧边栏保底入口已就绪。"
-        : "obsidian-prism 尚未注入左侧边栏保底入口。",
+      installed: allOk,
+      message: allOk
+        ? "obsidian-prism 左侧边栏保底入口与实时归档守护均已就绪。"
+        : "obsidian-prism 尚未完整注入左侧边栏保底入口或实时归档守护。",
     };
   }
 
   let updatedFiles = 0;
+  let next = enhOrig;
 
   if (!hasEnh) {
-    let next = enhOrig;
     const svgAnchor = "      else if (kind === 'moreDots') for (const cx of [6, 12, 18]) svg.appendChild(mkN('circle', { cx, cy: 12, r: 1.2, fill: 'currentColor', stroke: 'none' }));\n      return svg;";
     if (!next.includes(svgAnchor)) {
       return { ok: false, installed: false, message: "host-workbench-enhancer.js 的图标函数结构不匹配，未做修改。" };
@@ -193,16 +220,32 @@ export function ensurePrismSidebarNav(opts = {}) {
       "qa(doc, '.ag-cs-code-fold-btn,.ag-cs-nav-outline-popover,.ag-cs-nav-outline-trigger,.ag-cs-sb-more-wrap').forEach((n) => n.remove());",
       "qa(doc, '.ag-cs-code-fold-btn,.ag-cs-nav-outline-popover,.ag-cs-nav-outline-trigger,.ag-cs-sb-more-wrap,.ag-cs-quota-nav').forEach((n) => n.remove());",
     );
+  }
 
+  if (!hasArchive) {
+    const overflowAnchor = "    function syncSidebarOverflowTools() {";
+    if (!next.includes(overflowAnchor)) {
+      return { ok: false, installed: false, message: "未找到 syncSidebarOverflowTools() 挂载点，无法注入归档守护。" };
+    }
+    next = next.replace(overflowAnchor, `${ARCHIVE_HELPER_SNIPPET}${overflowAnchor}`);
+    if (!next.includes("syncArchiveGuard();")) {
+      next = next.replace("syncQuotaBoardNav();", "syncQuotaBoardNav();\nsyncArchiveGuard();");
+    }
+    next = next.replace(
+      "qa(doc, '.ag-cs-code-fold-btn,.ag-cs-nav-outline-popover,.ag-cs-nav-outline-trigger,.ag-cs-sb-more-wrap,.ag-cs-quota-nav').forEach((n) => n.remove());",
+      "qa(doc, '.ag-cs-code-fold-btn,.ag-cs-nav-outline-popover,.ag-cs-nav-outline-trigger,.ag-cs-sb-more-wrap,.ag-cs-quota-nav,#agy-prism-hide-archive-btn').forEach((n) => n.remove());",
+    );
+  }
+
+  if (next !== enhOrig) {
     writeWithBackup(enhancerPath, enhOrig, next);
     updatedFiles += 1;
   }
 
-  // 补充选中态高亮 CSS
   const stylePath = path.join(rootDir, "style.css");
   if (fs.existsSync(stylePath)) {
     const cssOrig = fs.readFileSync(stylePath, "utf-8");
-    if (!cssOrig.includes("a.ag-cs-quota-nav[data-selected=\"true\"]")) {
+    if (!cssOrig.includes('a.ag-cs-quota-nav[data-selected="true"]')) {
       const cssAnchor = '[data-testid="sidebar-navigation-items"] :is(button,a):not(.ag-cs-sb-more-btn)';
       const idx = cssOrig.indexOf(cssAnchor);
       if (idx !== -1) {
@@ -219,7 +262,6 @@ export function ensurePrismSidebarNav(opts = {}) {
     }
   }
 
-  // 同步清理选择器列表，确保关闭或卸载侧边栏增强时无残留 DOM
   for (const rel of [
     path.join("src", "channels", "builders-runtime.cjs"),
     path.join("src", "channels", "teardown.cjs"),
@@ -229,11 +271,11 @@ export function ensurePrismSidebarNav(opts = {}) {
     if (!fs.existsSync(targetPath)) continue;
     const orig = fs.readFileSync(targetPath, "utf-8");
     if (orig.includes(".ag-cs-quota-nav")) continue;
-    const next = orig
+    const nextRel = orig
       .replace(".ag-cs-sb-more-wrap,.ag-cs-mid-scroll-reticle", ".ag-cs-sb-more-wrap,.ag-cs-quota-nav,.ag-cs-mid-scroll-reticle")
       .replace(".ag-cs-diff-ctx-menu, .ag-cs-sb-more-wrap", ".ag-cs-diff-ctx-menu, .ag-cs-sb-more-wrap, .ag-cs-quota-nav");
-    if (next !== orig) {
-      writeWithBackup(targetPath, orig, next);
+    if (nextRel !== orig) {
+      writeWithBackup(targetPath, orig, nextRel);
       updatedFiles += 1;
     }
   }
@@ -244,8 +286,8 @@ export function ensurePrismSidebarNav(opts = {}) {
     updatedFiles,
     message:
       updatedFiles > 0
-        ? `已为 obsidian-prism 注入左侧边栏保底入口（更新 ${updatedFiles} 个文件）。可运行 \`node inject.js\` 热注入或重启 Antigravity 生效。`
-        : "obsidian-prism 左侧边栏保底入口已存在，无需重复注入。",
+        ? `已为 obsidian-prism 注入侧边栏保底入口与实时归档守护（更新 ${updatedFiles} 个文件）。`
+        : "obsidian-prism 侧边栏保底入口与实时归档守护已就绪，无需重复注入。",
   };
 }
 
